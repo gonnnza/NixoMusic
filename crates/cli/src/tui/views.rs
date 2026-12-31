@@ -1,3 +1,4 @@
+use nixomusic_app::playback::{Snapshot, Status};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -16,8 +17,10 @@ pub(super) fn draw(frame: &mut Frame<'_>, state: &State, progress: Option<(usize
         Constraint::Length(1),
     ])
     .areas(frame.area());
-    draw_header(frame, header, state.browse);
-    if let Some(detail) = &state.details {
+    draw_header(frame, header, state);
+    if state.queue_open {
+        draw_queue(frame, body, state);
+    } else if let Some(detail) = &state.details {
         let text = match detail_fields(detail) {
             Ok(fields) => fields
                 .iter()
@@ -56,9 +59,11 @@ pub(super) fn draw(frame: &mut Frame<'_>, state: &State, progress: Option<(usize
     let hint = if state.draft.is_some() {
         "Enter aplicar · Esc cancelar"
     } else if state.details.is_some() {
-        "↑/↓ desplazar · Esc volver · q salir"
+        "↑/↓ mover · a añadir · p reproducir · Esc volver · q salir"
+    } else if state.queue_open {
+        "j/k mover · Enter reproducir · d quitar · Espacio pausa · n/N salto · +/- volumen"
     } else {
-        "1–3 vistas · h/l panel · j/k mover · / filtrar · Enter · r escanear · q salir"
+        "h/l panel · j/k mover · / filtrar · a añadir · p reproducir · r escanear · q salir"
     };
     frame.render_widget(
         Paragraph::new(hint).style(Style::default().fg(Color::Gray)),
@@ -66,7 +71,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, state: &State, progress: Option<(usize
     );
 }
 
-fn draw_header(frame: &mut Frame<'_>, area: Rect, browse: Browse) {
+fn draw_header(frame: &mut Frame<'_>, area: Rect, state: &State) {
     let tabs = [
         (Browse::Tracks, "1 Pistas"),
         (Browse::Artists, "2 Artistas"),
@@ -79,7 +84,7 @@ fn draw_header(frame: &mut Frame<'_>, area: Rect, browse: Browse) {
             .add_modifier(Modifier::BOLD),
     )];
     for (mode, label) in tabs {
-        let style = if mode == browse {
+        let style = if mode == state.browse && !state.queue_open {
             Style::default()
                 .fg(Color::Black)
                 .bg(Color::Cyan)
@@ -90,7 +95,95 @@ fn draw_header(frame: &mut Frame<'_>, area: Rect, browse: Browse) {
         spans.push(Span::styled(format!(" {label} "), style));
         spans.push(Span::raw(" "));
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    let queue_style = if state.queue_open {
+        Style::default()
+            .fg(Color::Black)
+            .bg(Color::Cyan)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::Gray)
+    };
+    spans.push(Span::styled(
+        format!(" 4 Cola ({}) ", state.playback.queue.len()),
+        queue_style,
+    ));
+    frame.render_widget(
+        Paragraph::new(vec![Line::from(spans), playback_line(&state.playback)]),
+        area,
+    );
+}
+
+fn playback_line(snapshot: &Snapshot) -> Line<'static> {
+    let status = match snapshot.status {
+        Status::Playing => "Reproduciendo",
+        Status::Paused => "En pausa",
+        Status::Stopped => "Detenido",
+        Status::Failed => "Error de audio",
+    };
+    let track = snapshot.current.and_then(|index| snapshot.queue.get(index));
+    let track_summary = track.map_or_else(String::new, |entry| {
+        format!(
+            " · {} · {} / {}",
+            safe_text(&entry.title),
+            clock(snapshot.position),
+            clock(u64::from(entry.duration_secs))
+        )
+    });
+    Line::from(vec![
+        Span::styled(format!(" {status}"), Style::default().fg(Color::Cyan)),
+        Span::raw(format!("{track_summary} · Vol {}%", snapshot.volume)),
+    ])
+}
+
+fn clock(seconds: u64) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn draw_queue(frame: &mut Frame<'_>, area: Rect, state: &State) {
+    let block = panel(" Cola de esta sesión ".into(), true);
+    if state.playback.queue.is_empty() {
+        frame.render_widget(
+            Paragraph::new(
+                "Cola vacía. En la biblioteca, presioná a para añadir o p para reproducir.",
+            )
+            .wrap(Wrap { trim: true })
+            .block(block),
+            area,
+        );
+        return;
+    }
+    let capacity = usize::from(area.height.saturating_sub(2)).max(1);
+    let selected = state.queue_selection;
+    let start = (selected / capacity) * capacity;
+    let rows = state
+        .playback
+        .queue
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(capacity)
+        .map(|(index, entry)| {
+            let active = if state.playback.current == Some(index) {
+                "▶"
+            } else {
+                " "
+            };
+            ListItem::new(format!(
+                "{active} {}. {} · {}",
+                index + 1,
+                safe_text(&entry.title),
+                clock(u64::from(entry.duration_secs))
+            ))
+        })
+        .collect::<Vec<_>>();
+    frame.render_stateful_widget(
+        List::new(rows)
+            .block(block)
+            .highlight_symbol("› ")
+            .highlight_style(Style::default().add_modifier(Modifier::REVERSED)),
+        area,
+        &mut ListState::default().with_selected(Some(selected - start)),
+    );
 }
 
 fn draw_browser(frame: &mut Frame<'_>, area: Rect, state: &State) {

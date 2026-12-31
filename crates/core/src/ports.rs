@@ -18,3 +18,12 @@ pub trait MetadataProvider: Send + Sync {
 pub trait AudioProvider: Send + Sync {
     fn name(&self) -> &'static str;
 }
+
+pub trait PlaybackOutput {
+    fn finished(&self) -> bool;
+    fn failed(&self) -> bool;
+    fn paused(&self) -> bool;
+    fn pause(&self, paused: bool);
+    fn volume(&self, volume: u8);
+    fn position_secs(&self) -> u64;
+}

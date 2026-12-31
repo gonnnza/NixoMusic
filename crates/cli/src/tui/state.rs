@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use nixomusic_app::playback::Snapshot;
 use nixomusic_catalog::{TrackDetail, TrackSummary};
 use nixomusic_core::normalize_text;
 
@@ -43,6 +44,9 @@ pub(super) struct State {
     pub groups: Vec<(String, String)>,
     pub group: usize,
     pub group_focused: bool,
+    pub playback: Snapshot,
+    pub queue_open: bool,
+    pub queue_selection: usize,
 }
 
 impl State {
@@ -63,12 +67,20 @@ impl State {
     }
 
     pub fn set_browse(&mut self, mode: Browse) {
+        self.queue_open = false;
         self.browse = mode;
         self.group = 0;
         self.groups.clear();
         self.group_focused = mode != Browse::Tracks;
         self.rebuild_groups();
         self.refilter();
+    }
+
+    pub fn update_playback(&mut self, playback: Snapshot) {
+        self.queue_selection = self
+            .queue_selection
+            .min(playback.queue.len().saturating_sub(1));
+        self.playback = playback;
     }
 
     fn rebuild_groups(&mut self) {

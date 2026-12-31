@@ -1,3 +1,4 @@
+mod audio;
 mod state;
 mod views;
 
@@ -19,13 +20,16 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use futures_util::StreamExt;
-use nixomusic_app::usecases::{
-    info::get_track_info,
-    list::list_tracks,
-    scan::{ScanOptions, ScanUseCase},
+use nixomusic_app::{
+    playback::Control,
+    usecases::{
+        info::get_track_info,
+        list::list_tracks,
+        scan::{ScanOptions, ScanUseCase},
+    },
 };
 use nixomusic_catalog::{CatalogDb, ScanStats, TrackDetail, TrackFilter, TrackSummary};
-use nixomusic_core::DomainError;
+use nixomusic_core::{DomainError, queue::QueueEntry};
 use nixomusic_io::{Config, LocalFileMetadataProvider};
 use ratatui::{Terminal, backend::CrosstermBackend};
 use tokio::task::{JoinHandle, spawn_blocking};
@@ -107,6 +111,8 @@ async fn event_loop(
     let mut progress: Option<Arc<ScanProgress>> = None;
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(60));
+    let mut audio = audio::AudioWorker::start().map_err(ui_error)?;
+    let mut audio_connected = true;
     let mut dirty = true;
     let result = loop {
         if job.as_ref().is_some_and(JoinHandle::is_finished) {
@@ -148,6 +154,22 @@ async fn event_loop(
         }
         let event = tokio::select! {
             event = events.next() => event,
+            change = audio.state.changed(), if audio_connected => {
+                if change.is_ok() {
+                    let playback = audio.state.borrow_and_update().clone();
+                    if let Some(error) = &playback.error {
+                        state.message = error.clone();
+                    } else if state.playback.error.is_some() {
+                        state.message.clear();
+                    }
+                    state.update_playback(playback);
+                } else {
+                    audio_connected = false;
+                    state.message = "El servicio de audio no está disponible.".into();
+                }
+                dirty = true;
+                continue;
+            }
             _ = tick.tick() => {
                 dirty = progress.is_some();
                 continue;
@@ -190,6 +212,34 @@ async fn event_loop(
         }
         if key.code == KeyCode::Char('q') {
             break Ok(());
+        }
+        if let Some(command) = playback_control(&state, key.code) {
+            if !audio.send(command) {
+                state.message = "El servicio de audio no está disponible.".into();
+            }
+            continue;
+        }
+        if key.code == KeyCode::Char('4') {
+            state.details = None;
+            state.queue_open = !state.queue_open;
+            continue;
+        }
+        if state.queue_open {
+            match key.code {
+                KeyCode::Esc | KeyCode::Backspace => state.queue_open = false,
+                KeyCode::Char('1') => state.set_browse(Browse::Tracks),
+                KeyCode::Char('2') => state.set_browse(Browse::Artists),
+                KeyCode::Char('3') => state.set_browse(Browse::Albums),
+                KeyCode::Up | KeyCode::Char('k') => {
+                    state.queue_selection = state.queue_selection.saturating_sub(1)
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    state.queue_selection = (state.queue_selection + 1)
+                        .min(state.playback.queue.len().saturating_sub(1));
+                }
+                _ => {}
+            }
+            continue;
         }
         if state.details.is_some() {
             match key.code {
@@ -259,6 +309,41 @@ async fn event_loop(
         progress.cancelled.store(true, Relaxed);
     }
     result
+}
+
+fn playback_control(state: &State, key: KeyCode) -> Option<Control> {
+    match key {
+        KeyCode::Char(' ') => Some(Control::Toggle),
+        KeyCode::Char('n') => Some(Control::Next),
+        KeyCode::Char('N') => Some(Control::Previous),
+        KeyCode::Char('s') => Some(Control::Stop),
+        KeyCode::Char('+') => Some(Control::Volume(5)),
+        KeyCode::Char('-') => Some(Control::Volume(-5)),
+        KeyCode::Delete | KeyCode::Char('d') if state.queue_open => {
+            Some(Control::Remove(state.queue_selection))
+        }
+        KeyCode::Enter | KeyCode::Char('p') if state.queue_open => {
+            Some(Control::Select(state.queue_selection))
+        }
+        KeyCode::Char(key @ ('a' | 'p')) if !state.group_focused || state.details.is_some() => {
+            let track = state
+                .details
+                .as_ref()
+                .map(|data| &data.summary)
+                .or_else(|| state.selected_track())?;
+            let entry = QueueEntry {
+                title: track.title.clone(),
+                path: PathBuf::from(&track.path),
+                duration_secs: track.duration_secs,
+            };
+            Some(if key == 'a' {
+                Control::Add(entry)
+            } else {
+                Control::Play(entry)
+            })
+        }
+        _ => None,
+    }
 }
 
 fn ui_error(error: impl std::fmt::Display) -> DomainError {

@@ -60,6 +60,9 @@ async fn play(path: &std::path::Path) -> Result<i32, DomainError> {
     loop {
         tokio::select! {
             _ = ticks.tick() => {
+                if playback.has_failed() {
+                    return Err(DomainError::StorageError("se perdió la salida de audio".into()));
+                }
                 if playback.is_finished() {
                     return Ok(0);
                 }

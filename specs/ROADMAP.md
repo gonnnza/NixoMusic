@@ -7,7 +7,7 @@
 | Spec | Título | Equivalente conceptual en ArchiveTune | Estado |
 |------|--------|--------------------------------------|--------|
 | `001-local-catalog-core` | Catálogo local + CLI + TUI | `LocalSongScanner`, `LocalAudioMetadataReader`, `song.db` | Validación final |
-| [`007-local-playback`](007-local-playback/spec.md) | Reproductor integrado, cola y controles | Reproductor y cola | `play <archivo>` disponible; faltan cola y controles |
+| [`007-local-playback`](007-local-playback/spec.md) | Reproductor integrado, cola y controles | Reproductor y cola | Implementado; pendiente validar salida física y ejecución en macOS/Windows |
 | `002-provider-metadata` | Metadatos online mediante MusicBrainz y YouTube Data API | `LocalMetadataRepository`, `MediaInfoRepository` | Planificada |
 | `003-offline-downloads` | Cola offline y descargas reanudables desde fuentes autorizadas | `DownloadUtil`, `ExoDownloadService`, `FormatEntity` | Planificada |
 | `004-external-downloader` | Adaptador seguro a descargador externo (`yt-dlp`, etc.) | `openExternalDownloader` | Planificada |

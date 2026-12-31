@@ -45,4 +45,10 @@ o salida devuelve código `3` y un error por `stderr`. En la TUI, reservar
 - Se probó la decodificación y el fin de pista de WAV PCM, MP3 y FLAC en Linux
   con una salida ALSA virtual (`null`); aún no se verificó audio audible ni
   ejecución en Windows o macOS.
-- Pendientes: cola interactiva, controles y estado de reproducción en la TUI.
+- La cola de sesión y sus controles están implementados. El orden, la pausa,
+  el volumen, el salto, el fin de pista y los errores de archivo/dispositivo
+  se verifican con una salida simulada en `crates/app/src/playback.rs`.
+- Para una prueba audible: indexar una carpeta con WAV, MP3 y FLAC, abrir la
+  TUI, agregar las tres pistas con `a`, abrir `4`, iniciar con `Enter` y
+  verificar audio, pausa, volumen y avance. Registrar la plataforma y el
+  dispositivo. No se considera validada una plataforma por compilar en Linux.

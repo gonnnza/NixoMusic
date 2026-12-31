@@ -96,7 +96,12 @@ para alternar entre pistas, artistas y álbumes; `h/l` o `←/→` para cambiar 
 panel; `j/k` o `↑/↓` para moverte; `/` para filtrar y `Enter` para entrar al
 panel o abrir los detalles. `r` reescanea `included_paths` y `q` sale.
 Sin terminal interactiva o con `NO_COLOR=1`, se muestra la ayuda.
-La TUI usa el catálogo local y todavía no tiene controles de reproducción.
+La TUI reproduce desde el catálogo local: `a` añade una pista a la cola,
+`p` la reproduce, `4` abre la cola y `d` quita una entrada pendiente.
+`Espacio` pausa o reanuda; `n/N` cambia de pista; `+/-` ajusta el volumen
+y `s` detiene. La cola dura lo que dure la sesión.
+
 `play` reproduce WAV PCM, MP3 y FLAC directamente en la salida predeterminada,
-sin MPD ni catálogo; `Ctrl-C` lo interrumpe. En Linux, para compilar el binario
-se necesitan las cabeceras de ALSA (`libasound2-dev` en Debian/Ubuntu) y `pkg-config`.
+sin MPD ni catálogo; `Ctrl-C` lo interrumpe. En Linux, para compilar el
+binario se necesitan las cabeceras de ALSA (`libasound2-dev` en Debian/Ubuntu)
+y `pkg-config`.
