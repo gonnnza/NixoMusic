@@ -1,6 +1,6 @@
 # Implementation Plan: Reproducción local integrada
 
-**Feature**: `007-local-playback` | **Spec**: [spec.md](./spec.md) | **Estado**: borrador
+**Feature**: `007-local-playback` | **Spec**: [spec.md](./spec.md) | **Estado**: en implementación
 
 ## Contexto técnico
 
@@ -38,3 +38,11 @@
 decodificar el archivo. Termina con éxito al agotar la pista; un fallo de archivo
 o salida devuelve código `3` y un error por `stderr`. En la TUI, reservar
 `Enter` para navegación/detalles; los atajos de audio serán independientes.
+
+## Validación del primer incremento
+
+- `nixomusic play <archivo>` ya está disponible. No crea `catalog.db`.
+- Se probó la decodificación y el fin de pista de WAV PCM, MP3 y FLAC en Linux
+  con una salida ALSA virtual (`null`); aún no se verificó audio audible ni
+  ejecución en Windows o macOS.
+- Pendientes: cola interactiva, controles y estado de reproducción en la TUI.

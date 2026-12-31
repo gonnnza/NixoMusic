@@ -36,6 +36,9 @@ pub enum Commands {
     /// Lee tags y propiedades de un archivo sin modificar nada ni crear BD
     Inspect { path: PathBuf },
 
+    /// Reproduce un archivo local en el dispositivo de audio predeterminado
+    Play { path: PathBuf },
+
     /// Escanea directorios y actualiza el catálogo SQLite
     Scan {
         paths: Vec<PathBuf>,

@@ -75,6 +75,7 @@ cargo clippy --all-targets -- -D warnings
 
 ```bash
 cargo run -- inspect cancion.mp3 --format json
+cargo run -- play cancion.flac
 cargo run -- scan /ruta/a/musica
 cargo run -- list --artist "Artista" --format jsonl
 cargo run -- audit --fail-on-issues
@@ -95,4 +96,7 @@ para alternar entre pistas, artistas y álbumes; `h/l` o `←/→` para cambiar 
 panel; `j/k` o `↑/↓` para moverte; `/` para filtrar y `Enter` para entrar al
 panel o abrir los detalles. `r` reescanea `included_paths` y `q` sale.
 Sin terminal interactiva o con `NO_COLOR=1`, se muestra la ayuda.
-La TUI usa el catálogo local; no requiere MPD ni reproduce audio.
+La TUI usa el catálogo local y todavía no tiene controles de reproducción.
+`play` reproduce WAV PCM, MP3 y FLAC directamente en la salida predeterminada,
+sin MPD ni catálogo; `Ctrl-C` lo interrumpe. En Linux, para compilar el binario
+se necesitan las cabeceras de ALSA (`libasound2-dev` en Debian/Ubuntu) y `pkg-config`.

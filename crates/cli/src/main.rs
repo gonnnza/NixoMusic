@@ -18,19 +18,24 @@ use nixomusic_core::DomainError;
 use nixomusic_io::{Config, LocalFileMetadataProvider};
 use tracing_subscriber::EnvFilter;
 
-use crate::args::{Cli, Commands, ConfigAction};
+use crate::args::{Cli, Commands, ConfigAction, OutputFormat};
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
-    init_tracing(cli.verbose, cli.quiet);
+    if cli.format == OutputFormat::Human {
+        init_tracing(cli.verbose, cli.quiet);
+    }
 
-    let result = if cli.command.is_none()
+    let result = if let Some(Commands::Play { path }) = &cli.command {
+        play(path).await
+    } else if cli.command.is_none()
         && tui::should_launch(
             std::io::stdin().is_terminal(),
             std::io::stdout().is_terminal(),
             std::env::var_os("NO_COLOR").as_deref(),
-        ) {
+        )
+    {
         tui::run(cli.config.clone(), cli.data_dir.clone())
             .await
             .map(|()| 0)
@@ -45,6 +50,26 @@ async fn main() -> std::process::ExitCode {
         }
     };
     std::process::ExitCode::from(code as u8)
+}
+
+async fn play(path: &std::path::Path) -> Result<i32, DomainError> {
+    let playback = nixomusic_io::playback::LocalPlayback::start(path)?;
+    let mut ticks = tokio::time::interval(std::time::Duration::from_millis(40));
+    let interrupt = tokio::signal::ctrl_c();
+    tokio::pin!(interrupt);
+    loop {
+        tokio::select! {
+            _ = ticks.tick() => {
+                if playback.is_finished() {
+                    return Ok(0);
+                }
+            }
+            result = &mut interrupt => {
+                result.map_err(|error| DomainError::StorageError(error.to_string()))?;
+                return Ok(130);
+            }
+        }
+    }
 }
 
 fn dispatch(cli: &Cli) -> Result<i32, DomainError> {
@@ -157,7 +182,9 @@ fn dispatch(cli: &Cli) -> Result<i32, DomainError> {
                     output::print_audit(cli.format, &report).map_err(output_error)?;
                     return Ok(i32::from(*fail_on_issues && !report.issues.is_empty()));
                 }
-                Commands::Inspect { .. } | Commands::Config { .. } => unreachable!("handled above"),
+                Commands::Inspect { .. } | Commands::Config { .. } | Commands::Play { .. } => {
+                    unreachable!("handled above")
+                }
             }
             Ok(0)
         }
