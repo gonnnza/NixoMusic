@@ -31,6 +31,13 @@ const HOST = process.env.PO_SIDECAR_HOST || '127.0.0.1';
 const PORT = Number(process.env.PO_SIDECAR_PORT || 8787);
 const MODE = process.env.PO_PROVIDER || 'botguard';
 
+// Modo webkitgtk: usa el host C compiled para BotGuard real
+if (MODE === 'webkitgtk') {
+  console.log('[po-sidecar] modo webkitgtk: se espera host C en ./webkit_gtk_host');
+  // El server levantará pero los tokens vendrán del proceso C externo
+  console.warn('[po-sidecar] modo webkitgtk requiere orquestar el host C; por ahora modo mock recomendado');
+}
+
 function b64url(bytes) {
   return Buffer.from(bytes).toString('base64url');
 }
