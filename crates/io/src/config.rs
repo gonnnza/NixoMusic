@@ -4,24 +4,13 @@ use std::path::{Path, PathBuf};
 use nixomusic_core::DomainError;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub included_paths: Vec<PathBuf>,
     pub excluded_paths: Vec<PathBuf>,
     pub min_duration_secs: u32,
     pub data_dir: Option<PathBuf>,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            included_paths: Vec::new(),
-            excluded_paths: Vec::new(),
-            min_duration_secs: 0,
-            data_dir: None,
-        }
-    }
 }
 
 impl Config {
@@ -60,12 +49,12 @@ impl Config {
         if path.exists() {
             return Ok(false);
         }
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|err| {
-                    DomainError::ConfigError(format!("cannot create {}: {err}", parent.display()))
-                })?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|err| {
+                DomainError::ConfigError(format!("cannot create {}: {err}", parent.display()))
+            })?;
         }
         let text = toml::to_string_pretty(self)
             .map_err(|err| DomainError::ConfigError(format!("cannot serialize config: {err}")))?;

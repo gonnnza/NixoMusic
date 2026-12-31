@@ -4,11 +4,8 @@ use nixomusic_core::DomainError;
 use rusqlite::{Connection, params};
 
 /// Migraciones SQL embebidas, aplicadas en orden dentro de una transacción.
-const MIGRATIONS: &[(i64, &str, &str)] = &[(
-    1,
-    "0001_init",
-    include_str!("../migrations/0001_init.sql"),
-)];
+const MIGRATIONS: &[(i64, &str, &str)] =
+    &[(1, "0001_init", include_str!("../migrations/0001_init.sql"))];
 
 pub(crate) fn apply(conn: &mut Connection) -> Result<(), DomainError> {
     conn.execute_batch(
@@ -45,7 +42,7 @@ pub(crate) fn apply(conn: &mut Connection) -> Result<(), DomainError> {
         tx.execute_batch(sql).map_err(db_err)?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or_else(|_| 0, |d| d.as_secs())
+            .map_or(0, |d| d.as_secs())
             .to_string();
         tx.execute(
             "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",

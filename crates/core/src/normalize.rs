@@ -11,7 +11,9 @@ const UNKNOWN_VALUES: [&str; 5] = [
 /// Devuelve el valor original limpio (sin NULs ni espacios extremos), o `None`
 /// si está vacío o es un centinela desconocido.
 pub fn clean_tag(value: &str) -> Option<String> {
-    let cleaned = value.trim_matches(|c: char| c.is_whitespace() || c == '\0').trim();
+    let cleaned = value
+        .trim_matches(|c: char| c.is_whitespace() || c == '\0')
+        .trim();
     if cleaned.is_empty() || is_unknown(cleaned) {
         None
     } else {

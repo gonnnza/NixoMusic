@@ -1,5 +1,5 @@
-use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 /// Propiedades técnicas derivadas del contenedor de audio.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

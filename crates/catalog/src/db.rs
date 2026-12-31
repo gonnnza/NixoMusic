@@ -15,12 +15,12 @@ pub struct CatalogDb {
 
 impl CatalogDb {
     pub fn open(path: &Path) -> Result<Self, DomainError> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|err| {
-                    DomainError::StorageError(format!("cannot create {}: {err}", parent.display()))
-                })?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|err| {
+                DomainError::StorageError(format!("cannot create {}: {err}", parent.display()))
+            })?;
         }
         let mut conn = Connection::open(path).map_err(|err| {
             DomainError::StorageError(format!("cannot open {}: {err}", path.display()))

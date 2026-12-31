@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::Path;
 
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
@@ -33,9 +33,7 @@ impl MetadataProvider for LocalFileMetadataProvider {
             codecs: codecs(tagged.file_type()),
             bitrate: file_props.overall_bitrate(),
             sample_rate: file_props.sample_rate(),
-            content_length: std::fs::metadata(path)
-                .map(|m| m.len())
-                .unwrap_or(0),
+            content_length: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
             duration_secs: u32::try_from(file_props.duration().as_secs()).unwrap_or(u32::MAX),
         };
 
@@ -131,16 +129,16 @@ fn codecs(file_type: FileType) -> Option<String> {
     Some(codec.to_string())
 }
 
-fn read_err(path: &PathBuf, err: lofty::error::FileParseError) -> DomainError {
+fn read_err(path: &Path, err: lofty::error::FileParseError) -> DomainError {
     DomainError::ReadError {
-        path: path.clone(),
+        path: path.to_path_buf(),
         source: Box::new(err),
     }
 }
 
-fn parse_err(path: &PathBuf, err: lofty::error::FileParseError) -> DomainError {
+fn parse_err(path: &Path, err: lofty::error::FileParseError) -> DomainError {
     DomainError::ParseError {
-        path: path.clone(),
+        path: path.to_path_buf(),
         source: Box::new(err),
     }
 }

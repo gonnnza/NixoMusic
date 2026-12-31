@@ -67,5 +67,5 @@ Dentro de OpenCode, los comandos instalados en `.opencode/commands/` permiten:
 ```bash
 cargo test -p nixomusic-core -p nixomusic-catalog -p nixomusic-io
 cargo fmt --check
-cargo clippy --all-targets -D warnings
+cargo clippy --all-targets -- -D warnings
 ```
