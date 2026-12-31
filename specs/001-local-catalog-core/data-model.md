@@ -81,4 +81,7 @@ Indexed   --scan(mtime/size igual)--> Indexed (sin escritura)
 Indexed   --scan(mtime/size distinto)--> Stale --> relectura de tags --> Updated (misma id)
 Indexed   --scan(path ya no existe)--> Removed (DELETE en transacción + cascade)
 Removed   --scan(path conocido en local_music_alias)--> Indexed (id preservada)
+Indexed   --scan(renombrado, sin alias previo)--> Updated
+  (resolución por `track.fingerprint` + `track.date_modified` + `track.size_bytes`;
+   la ruta anterior se registra en `local_music_alias` para renombrados futuros)
 ```

@@ -3,6 +3,7 @@
 pub mod db;
 pub mod migrations;
 pub mod repo;
+pub mod repo_impl;
 
 pub use db::CatalogDb;
 pub use repo::{

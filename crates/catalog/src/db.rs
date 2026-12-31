@@ -8,6 +8,7 @@ use rusqlite::Connection;
 use crate::migrations;
 
 /// Catálogo SQLite de un solo proceso, con WAL y acceso serializado.
+#[derive(Debug)]
 pub struct CatalogDb {
     conn: Mutex<Connection>,
     path: PathBuf,
@@ -45,11 +46,11 @@ impl CatalogDb {
 
     pub fn with_conn<R>(
         &self,
-        f: impl FnOnce(&Connection) -> Result<R, DomainError>,
+        f: impl FnOnce(&mut Connection) -> Result<R, DomainError>,
     ) -> Result<R, DomainError> {
-        let guard = self.conn.lock().map_err(|_| {
+        let mut guard = self.conn.lock().map_err(|_| {
             DomainError::StorageError("catalog connection lock was poisoned".to_string())
         })?;
-        f(&guard)
+        f(&mut guard)
     }
 }

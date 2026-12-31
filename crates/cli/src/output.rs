@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use nixomusic_catalog::{ScanStats, TrackDetail, TrackSummary};
 use nixomusic_core::TrackMetadata;
 use serde::Serialize;
 
@@ -99,6 +100,131 @@ pub fn print_inspect(
         }
         OutputFormat::Jsonl => {
             println!("{}", serde_json::to_string(&to_output(path, metadata))?);
+            Ok(())
+        }
+    }
+}
+
+pub fn print_scan(format: OutputFormat, stats: &ScanStats) -> Result<(), serde_json::Error> {
+    match format {
+        OutputFormat::Human => {
+            println!(
+                "Scanned: {} | inserted: {} | updated: {} | unchanged: {} | removed: {} | errors: {}",
+                stats.scanned,
+                stats.inserted,
+                stats.updated,
+                stats.unchanged,
+                stats.removed,
+                stats.errors.len()
+            );
+            for err in &stats.errors {
+                eprintln!("  {} {}: {}", err.code, err.path, err.message);
+            }
+            Ok(())
+        }
+        OutputFormat::Json => {
+            println!("{}", serde_json::to_string_pretty(stats)?);
+            Ok(())
+        }
+        OutputFormat::Jsonl => {
+            println!("{}", serde_json::to_string(stats)?);
+            Ok(())
+        }
+    }
+}
+
+pub fn print_list(format: OutputFormat, tracks: &[TrackSummary]) -> Result<(), serde_json::Error> {
+    match format {
+        OutputFormat::Human => {
+            for track in tracks {
+                println!(
+                    "{} | {} | {} | {} | {} | {}s",
+                    track.id,
+                    track.title,
+                    track.artists.join("; "),
+                    track.album.as_deref().unwrap_or("-"),
+                    track.year.map_or("-".to_string(), |y| y.to_string()),
+                    track.duration_secs
+                );
+            }
+            Ok(())
+        }
+        OutputFormat::Json => {
+            println!("{}", serde_json::to_string_pretty(tracks)?);
+            Ok(())
+        }
+        OutputFormat::Jsonl => {
+            for track in tracks {
+                println!("{}", serde_json::to_string(track)?);
+            }
+            Ok(())
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct InfoOutput<'a> {
+    #[serde(flatten)]
+    summary: &'a TrackSummary,
+    album_artist: Option<&'a String>,
+    track_number: Option<u16>,
+    disc_number: Option<u16>,
+    size_bytes: u64,
+    date_modified: i64,
+    is_local: bool,
+    date_added: &'a str,
+    artwork_path: Option<&'a String>,
+    fingerprint: &'a str,
+    format: Option<&'a nixomusic_catalog::FormatInfo>,
+}
+
+pub fn print_info(format: OutputFormat, detail: &TrackDetail) -> Result<(), serde_json::Error> {
+    let output = InfoOutput {
+        summary: &detail.summary,
+        album_artist: detail.album_artist.as_ref(),
+        track_number: detail.track_number,
+        disc_number: detail.disc_number,
+        size_bytes: detail.size_bytes,
+        date_modified: detail.date_modified,
+        is_local: detail.is_local,
+        date_added: &detail.date_added,
+        artwork_path: detail.artwork_path.as_ref(),
+        fingerprint: &detail.fingerprint,
+        format: detail.format.as_ref(),
+    };
+    match format {
+        OutputFormat::Human => {
+            println!("Title:    {}", detail.summary.title);
+            println!("Artists:  {}", detail.summary.artists.join("; "));
+            println!(
+                "Album:    {}",
+                detail.summary.album.as_deref().unwrap_or("-")
+            );
+            println!(
+                "Year:     {}",
+                detail
+                    .summary
+                    .year
+                    .map_or("-".to_string(), |y| y.to_string())
+            );
+            println!("Duration: {} s", detail.summary.duration_secs);
+            println!("ID:       {}", detail.summary.id);
+            println!("Path:     {}", detail.summary.path);
+            if let Some(fmt) = &detail.format {
+                println!(
+                    "Format:   {} ({})",
+                    fmt.mime_type,
+                    fmt.codecs.as_deref().unwrap_or("-")
+                );
+            }
+            Ok(())
+        }
+        OutputFormat::Json => {
+            println!("{}", serde_json::to_string_pretty(&output)?);
+            Ok(())
+        }
+        OutputFormat::Jsonl => {
+            println!("{}", serde_json::to_string(&output)?);
             Ok(())
         }
     }

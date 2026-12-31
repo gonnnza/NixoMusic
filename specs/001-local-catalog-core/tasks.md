@@ -80,17 +80,17 @@ description: "Task list for NixoMusic 001-local-catalog-core"
 
 ### Tests for User Story 2 (TDD: deben fallar primero)
 
-- [ ] T022 [P] [US2] Test de contrato de esquema y migraciones en `crates/catalog/tests/migrations.rs` con `tempfile`: migración inicial idempotente, FKs activas y rechazo `DB_VERSION_AHEAD` sin borrado (US2.4, R-004, SC-004)
-- [ ] T023 [P] [US2] Test de integración en `crates/cli/tests/scan.rs`: `scan` sobre 3 fixtures + 1 no soportado, segundo `scan` con `unchanged=3, inserted=0, updated=0` (US2.1, SC-001, FR-005)
-- [ ] T024 [P] [US2] Test de integración en `crates/cli/tests/scan.rs`: renombrar un archivo preserva `track.id` vía `local_music_alias` y no duplica filas (US2.2, `data-model.md` `local_music_alias.canonical_id` y `local_music_alias.alias_value`)
+- [x] T022 [P] [US2] Test de contrato de esquema y migraciones en `crates/catalog/tests/migrations.rs` con `tempfile`: migración inicial idempotente, FKs activas y rechazo `DB_VERSION_AHEAD` sin borrado (US2.4, R-004, SC-004)
+- [x] T023 [P] [US2] Test de integración en `crates/cli/tests/scan.rs`: `scan` sobre 3 fixtures + 1 no soportado, segundo `scan` con `unchanged=3, inserted=0, updated=0` (US2.1, SC-001, FR-005)
+- [x] T024 [P] [US2] Test de integración en `crates/cli/tests/scan.rs`: renombrar un archivo preserva `track.id` vía `local_music_alias` y no duplica filas (US2.2, `data-model.md` `local_music_alias.canonical_id` y `local_music_alias.alias_value`)
 
 ### Implementation for User Story 2
 
-- [ ] T025 [US2] Implementar `crates/catalog/src/repo.rs`: upsert transaccional de `track` (`track.id`, `track.path`, `track.title`, `track.title_norm`, `track.duration_secs`, `track.year`, `track.track_number`, `track.disc_number`, `track.size_bytes`, `track.date_modified`, `track.is_local`, `track.date_added`, `track.artwork_path`, `track.missing_tags`, `track.fingerprint`), `format` (`format.mime_type`, `format.codecs`, `format.bitrate`, `format.sample_rate`, `format.content_length`, `format.loudness_db`), `artist` (`artist.name`, `artist.name_norm`, `artist.is_local`, `artist.artwork_url`), `album` (`album.title`, `album.title_norm`, `album.year`, `album.artwork_url`, `album.is_local`) y relaciones `track_artist`, `track_album`, `album_artist`, `playlist`, `playlist_track` según `data-model.md` (FR-004)
-- [ ] T026 [US2] Implementar resolución de alias y detección de cambios por `date_modified` + `size_bytes` en `crates/catalog/src/repo.rs` según `data-model.md` `track.date_modified`, `track.size_bytes`, `local_music_alias.alias_kind`, `local_music_alias.created_at` y «Transiciones de estado de track» (FR-005, US2.2)
-- [ ] T027 [US2] Implementar `crates/app/src/usecases/scan.rs`: recorre `scanner`, filtra por config, consulta `MetadataProvider`, aplica `identity.rs` y persiste en una transacción por lote con registro de `scan_error` por archivo (US2.1, US2.3, FR-002, FR-009)
-- [ ] T028 [US2] Implementar `crates/app/src/usecases/list.rs` e `info.rs`: consultas de `track`, `artist`, `album`, `format` con filtros y orden de `contracts/cli.md` (US2, FR-001)
-- [ ] T029 [US2] Conectar `scan`, `list`, `info` en `crates/cli/src/main.rs` con salida `contracts/cli.md` (FR-006, SC-002, SC-003)
+- [x] T025 [US2] Implementar `crates/catalog/src/repo.rs`: upsert transaccional de `track` (`track.id`, `track.path`, `track.title`, `track.title_norm`, `track.duration_secs`, `track.year`, `track.track_number`, `track.disc_number`, `track.size_bytes`, `track.date_modified`, `track.is_local`, `track.date_added`, `track.artwork_path`, `track.missing_tags`, `track.fingerprint`), `format` (`format.mime_type`, `format.codecs`, `format.bitrate`, `format.sample_rate`, `format.content_length`, `format.loudness_db`), `artist` (`artist.name`, `artist.name_norm`, `artist.is_local`, `artist.artwork_url`), `album` (`album.title`, `album.title_norm`, `album.year`, `album.artwork_url`, `album.is_local`) y relaciones `track_artist`, `track_album`, `album_artist`, `playlist`, `playlist_track` según `data-model.md` (FR-004)
+- [x] T026 [US2] Implementar resolución de alias y detección de cambios por `date_modified` + `size_bytes` en `crates/catalog/src/repo.rs` según `data-model.md` `track.date_modified`, `track.size_bytes`, `local_music_alias.alias_kind`, `local_music_alias.created_at` y «Transiciones de estado de track» (FR-005, US2.2)
+- [x] T027 [US2] Implementar `crates/app/src/usecases/scan.rs`: recorre `scanner`, filtra por config, consulta `MetadataProvider`, aplica `identity.rs` y persiste en una transacción por lote con registro de `scan_error` por archivo (US2.1, US2.3, FR-002, FR-009)
+- [x] T028 [US2] Implementar `crates/app/src/usecases/list.rs` e `info.rs`: consultas de `track`, `artist`, `album`, `format` con filtros y orden de `contracts/cli.md` (US2, FR-001)
+- [x] T029 [US2] Conectar `scan`, `list`, `info` en `crates/cli/src/main.rs` con salida `contracts/cli.md` (FR-006, SC-002, SC-003)
 
 **Checkpoint**: US1 y US2 independientemente funcionales; MVP completo de punta a punta.
 

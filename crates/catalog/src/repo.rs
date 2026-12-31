@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
 use nixomusic_core::DomainError;
+use serde::Serialize;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FormatInfo {
     pub mime_type: String,
     pub codecs: Option<String>,
@@ -12,7 +13,7 @@ pub struct FormatInfo {
     pub loudness_db: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TrackSummary {
     pub id: String,
     pub path: String,
@@ -24,7 +25,7 @@ pub struct TrackSummary {
     pub missing_tags: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TrackDetail {
     pub summary: TrackSummary,
     pub album_artist: Option<String>,
@@ -70,7 +71,7 @@ pub struct ScannedTrack {
     pub format: FormatInfo,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ScanStats {
     pub scanned: usize,
     pub inserted: usize,
@@ -80,7 +81,7 @@ pub struct ScanStats {
     pub errors: Vec<ScanError>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ScanError {
     pub path: String,
     pub code: String,
@@ -93,4 +94,7 @@ pub trait CatalogRepository: Send + Sync {
     fn list_tracks(&self, filter: &TrackFilter) -> Result<Vec<TrackSummary>, DomainError>;
     fn get_track(&self, id_or_path: &str) -> Result<Option<TrackDetail>, DomainError>;
     fn resolve_alias(&self, path: &str) -> Result<Option<String>, DomainError>;
+    /// Resuelve el `id` canónico de una pista ya conocida por alias de ruta o
+    /// por huella + mtime + tamaño (renombrados sin alias previo).
+    fn resolve_existing(&self, track: &ScannedTrack) -> Result<Option<String>, DomainError>;
 }

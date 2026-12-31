@@ -35,4 +35,36 @@ pub struct Cli {
 pub enum Commands {
     /// Lee tags y propiedades de un archivo sin modificar nada ni crear BD
     Inspect { path: PathBuf },
+
+    /// Escanea directorios y actualiza el catálogo SQLite
+    Scan {
+        paths: Vec<PathBuf>,
+        #[arg(long)]
+        exclude: Vec<PathBuf>,
+        #[arg(long)]
+        min_duration_secs: Option<u32>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Lista pistas del catálogo
+    List {
+        #[arg(long)]
+        artist: Option<String>,
+        #[arg(long)]
+        album: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        missing: Option<String>,
+        #[arg(long)]
+        limit: Option<usize>,
+        #[arg(long)]
+        offset: Option<usize>,
+        #[arg(long, default_value = "title")]
+        sort: String,
+    },
+
+    /// Muestra el detalle completo de una pista por id o ruta
+    Info { id_or_path: String },
 }
