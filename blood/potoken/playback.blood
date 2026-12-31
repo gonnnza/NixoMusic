@@ -1,0 +1,89 @@
+// Política de integración con la resolución de streams.
+//
+// Define cuándo se verifica un stream (no SABR y con `pot` presente), cómo se
+// etiqueta el binding para el contrato de reproducción y cómo se traducen los
+// fallos PO_TOKEN / detección de bot a un tipo de fallo específico. El
+// repositorio de streams real (InnerTube + reproductor remoto) se adapta a este
+// núcleo cuando exista el cliente de red; hoy NixoMusic solo reproduce archivos
+// locales, así que esta capa es el contrato listo para conectar.
+namespace potoken
+
+/// Categoría de fallo de reproducción ante YouTube.
+@derive(Copy, Eq, Show)
+pub enum PlaybackFailureKind {
+    /// Fallo PO_TOKEN o detección de bot: el minter/generador debe rotar.
+    BotDetection
+    /// La sesión/login es insuficiente.
+    LoginRequired
+    /// El stream o la respuesta del reproductor son inválidos.
+    BadStream
+    /// Otro fallo (red, formato, etc.).
+    Other
+}
+
+/// Replica de `isBotDetectionError` (YTPlayerUtils.kt): palabras clave en el
+/// mensaje de error, en minúsculas ASCII.
+pub fn is_bot_detection_message(message: str) -> bool {
+    let lower = std.text.ascii_lower_str(message)
+    lower.contains("bot")
+        || lower.contains("unusual traffic")
+        || lower.contains("automated")
+        || (lower.contains("confirm") && lower.contains("not a"))
+        || lower.contains("not a robot")
+        || (lower.contains("verify") && lower.contains("human"))
+}
+
+/// Señales del fallo de YouTube que la capa de reproducción traduce.
+pub struct YoutubeFailureSignals {
+    /// Corresponde a `YoutubeiFailureKind.PO_TOKEN`.
+    pub po_token_failure: bool
+    /// Corresponde a `LOGIN_REQUIRED`.
+    pub login_required: bool
+    pub http_status: u16
+    pub message: str
+}
+
+/// Traduce un fallo de YouTube al tipo de reproducción de NixoMusic.
+///
+/// Un login requerido con mensaje de bot se trata como detección de bot, igual
+/// que en el repositorio de referencia.
+pub fn classify_youtube_failure(signals: YoutubeFailureSignals) -> PlaybackFailureKind {
+    if signals.po_token_failure {
+        return .BotDetection
+    }
+    if signals.login_required && is_bot_detection_message(signals.message) {
+        return .BotDetection
+    }
+    if signals.login_required || signals.http_status == 401 {
+        return .LoginRequired
+    }
+    if signals.http_status == 403 {
+        return .BotDetection
+    }
+    if signals.http_status >= 400 {
+        return .BadStream
+    }
+    .Other
+}
+
+/// ¿Debe ejecutarse la verificación GVS?
+///
+/// Referencia: se omite cuando la URL no trae `pot` o cuando `sabr=1`.
+/// `explicit_sabr` cubre el caso en que el resolutor marque SABR fuera de la URL.
+pub fn verification_gate(stream_url: str, explicit_sabr: bool) -> bool {
+    let sabr = explicit_sabr || is_sabr_url(stream_url)
+    !sabr && has_pot_param(stream_url)
+}
+
+/// Etiqueta final del binding para el contrato del stream resuelto:
+/// `video` / `session` si se verificó; `unverified` si hay pot pero no verificación;
+/// `missing` si la URL no tiene pot.
+pub fn final_binding_label(
+    verified: Option<VerifiedGvsStream>,
+    final_url: str
+) -> str {
+    match verified {
+        .Some(stream) => binding_label(.Some(stream.binding), true),
+        .None => binding_label(.None, has_pot_param(final_url))
+    }
+}

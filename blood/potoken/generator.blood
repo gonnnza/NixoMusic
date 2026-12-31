@@ -1,0 +1,382 @@
+// Estado del generador BotGuard y contrato del runtime JS/WebView.
+//
+// Equivale a la parte de estado de `BotGuardTokenGenerator.kt` (object singleton):
+// inicialización, motor/minter reutilizable, generación por video/sesión,
+// descarte de la generación rechazada, invalidación total y liberación en
+// segundo plano. La ejecución real de BotGuard queda tras `BotGuardRuntime`:
+// en escritorio se implementa con un sidecar Node/jsdom o un WebView embebido
+// (Blood no incluye un host de Android WebView).
+namespace potoken
+
+pub const CHALLENGE_PAGE_URL: str = "https://www.youtube.com/?hl=en"
+pub const GENERATE_IT_URL: str = "https://www.youtube.com/api/jnn/v1/GenerateIT"
+pub const BOTGUARD_REQUEST_KEY: str = "O43z0dpjhgX20SCx4KAo"
+pub const BOTGUARD_USER_AGENT: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3"
+pub const COLD_START_TIMEOUT_MS: u64 = 45_000
+pub const WARM_TIMEOUT_MS: u64 = 5_000
+pub const PLAYER_TOKEN_CACHE_SIZE: u64 = 200
+
+/// Contexto de sesión necesario para ligar los tokens.
+pub struct PlaybackSession {
+    pub has_login_cookie: bool
+    pub cookie_header: str
+    pub visitor_data: Option<str>
+    pub data_sync_id: Option<str>
+}
+
+fn cookie_has_name(header: str, name: str) -> bool {
+    for part in header.split(";") {
+        let item = part.trim()
+        let eq = index_of(item, "=")
+        let end = match eq {
+            .Some(i) => i,
+            .None => item.len()
+        }
+        if item[0..end] == name {
+            return true
+        }
+    }
+    false
+}
+
+/// Criterio de cookies de login completas para el cliente web de YouTube.
+/// Se exige la familia SAPISID, una cookie de sesión SID y LOGIN_INFO.
+pub fn has_complete_login_cookies(header: str) -> bool {
+    let sapisid = cookie_has_name(header, "SAPISID")
+        || cookie_has_name(header, "__Secure-3PAPISID")
+    let sid = cookie_has_name(header, "SID")
+        || cookie_has_name(header, "__Secure-1PSID")
+        || cookie_has_name(header, "__Secure-3PSID")
+    let login_info = cookie_has_name(header, "LOGIN_INFO")
+    sapisid && sid && login_info
+}
+
+/// Binding de contenido de sesión (equivalente a `poTokenContentBinding`):
+/// login -> dataSyncId normalizado con sufijo `||`; anónimo -> visitorData.
+pub fn content_binding(session: PlaybackSession) -> Option<str> {
+    if session.has_login_cookie {
+        let data_sync = match session.data_sync_id {
+            .Some(d) => d.trim().clone(),
+            .None => return .None
+        }
+        if data_sync.is_empty() {
+            .None
+        } else if data_sync.contains("||") {
+            .Some(data_sync)
+        } else {
+            .Some("$data_sync||")
+        }
+    } else {
+        match session.visitor_data {
+            .Some(v) => {
+                let trimmed = v.trim()
+                if trimmed.is_empty() {
+                    .None
+                } else {
+                    .Some(trimmed.clone())
+                }
+            }
+            .None => .None
+        }
+    }
+}
+
+/// Valida el contexto antes de mintear y devuelve el binding de sesión.
+pub fn require_content_binding(session: PlaybackSession) -> str fails { PoTokenError } {
+    if session.has_login_cookie && !has_complete_login_cookies(session.cookie_header) {
+        fail .IncompleteSessionCookies
+    }
+    match content_binding(session) {
+        .Some(binding) => binding,
+        .None => fail .MissingSessionBinding
+    }
+}
+
+/// Resultado de obtener el challenge y el integrity token de YouTube.
+pub struct BotGuardChallenge {
+    pub challenge_page: str
+    pub integrity_token: str
+    pub global_name: str
+    pub program: str
+    pub interpreter_javascript: str
+}
+
+/// Puerto del motor que ejecuta BotGuard (WebView/sidecar JS).
+pub trait BotGuardRuntime {
+    /// Crea el minter exactamente una vez y devuelve el token de sesión.
+    fn bootstrap(mut rt: Self, session_id: str) -> str fails { PoTokenError }
+    /// Mintea un token ligado a un identificador (video o sesión).
+    fn mint_identifier(mut rt: Self, identifier: str) -> str fails { PoTokenError }
+    /// Libera el WebView/VM subyacente.
+    fn close(mut rt: Self)
+}
+
+/// Generador singleton (en Blood, el propietario crea uno y lo comparte como
+/// servicio/capa durante toda la app). Conserva el minter y la caché de videos.
+pub struct BotGuardTokenGenerator {
+    initialized: bool
+    permanently_broken: bool
+    generation: u64
+    engine_present: bool
+    engine_ready: bool
+    session_id: Option<str>
+    session_token: Option<str>
+    player_cache: Map<str, str>
+    cache_capacity: u64
+}
+
+pub fn BotGuardTokenGenerator.new() -> BotGuardTokenGenerator {
+    BotGuardTokenGenerator {
+        initialized: false,
+        permanently_broken: false,
+        generation: 0,
+        engine_present: false,
+        engine_ready: false,
+        session_id: .None,
+        session_token: .None,
+        player_cache: Map.new<str, str>(),
+        cache_capacity: PLAYER_TOKEN_CACHE_SIZE
+    }
+}
+
+/// Constructor con tamaño de caché acotado (útil para tests y ajuste local).
+pub fn BotGuardTokenGenerator.with_cache_capacity(
+    capacity: u64
+) -> BotGuardTokenGenerator {
+    let g = BotGuardTokenGenerator.new()
+    g.cache_capacity = capacity
+    g
+}
+
+/// Inicialización de arranque (equivalente a `initialize(context)`).
+pub fn BotGuardTokenGenerator.initialize(mut g: BotGuardTokenGenerator) {
+    g.initialized = true
+}
+
+pub fn BotGuardTokenGenerator.is_initialized(g: BotGuardTokenGenerator) -> bool {
+    g.initialized
+}
+
+pub fn BotGuardTokenGenerator.is_permanently_broken(g: BotGuardTokenGenerator) -> bool {
+    g.permanently_broken
+}
+
+pub fn BotGuardTokenGenerator.current_generation(g: BotGuardTokenGenerator) -> u64 {
+    g.generation
+}
+
+pub fn BotGuardTokenGenerator.is_ready_for(
+    g: BotGuardTokenGenerator,
+    session_id: str
+) -> bool {
+    let same_session = match g.session_id {
+        .Some(s) => s == session_id,
+        .None => false
+    }
+    g.initialized
+        && !g.permanently_broken
+        && g.engine_present
+        && g.engine_ready
+        && same_session
+        && g.session_token.is_some()
+}
+
+/// Registra un motor recién creado y listo; cada motor nuevo incrementa la
+/// generación (igual que `engineGeneration += 1` en la referencia).
+pub fn BotGuardTokenGenerator.begin_engine(
+    mut g: BotGuardTokenGenerator,
+    session_id: str,
+    session_token: str
+) -> u64 {
+    g.engine_present = true
+    g.engine_ready = true
+    g.session_id = .Some(session_id.clone())
+    g.session_token = .Some(session_token.clone())
+    g.generation += 1
+    g.generation
+}
+
+/// Guarda (con caché acotada) el token de un video.
+pub fn BotGuardTokenGenerator.cache_player_token(
+    mut g: BotGuardTokenGenerator,
+    video_id: str,
+    token: str
+) {
+    if g.player_cache.len() >= g.cache_capacity
+        && !g.player_cache.contains(video_id.clone())
+    {
+        let oldest = g.player_cache.keys_view()[0].clone()
+        g.player_cache.remove(oldest)
+    }
+    g.player_cache.insert(video_id.clone(), token.clone())
+}
+
+/// Token de video cacheado (si el motor sigue siendo el de la sesión).
+pub fn BotGuardTokenGenerator.cached_player_token(
+    g: BotGuardTokenGenerator,
+    video_id: str
+) -> Option<str> {
+    g.player_cache.get_cloned(video_id)
+}
+
+fn reset_engine_state(mut g: BotGuardTokenGenerator) {
+    g.engine_present = false
+    g.engine_ready = false
+    g.session_id = .None
+    g.session_token = .None
+}
+
+/// Descarta el minter de una generación concreta. Solo actúa si la generación
+/// coincide con la actual; así un rechazo tardío no mata un minter nuevo.
+/// Devuelve `true` si descartó algo.
+pub fn BotGuardTokenGenerator.discard_minter(
+    mut g: BotGuardTokenGenerator,
+    generation: u64
+) -> bool {
+    if !g.engine_present || g.generation != generation {
+        return false
+    }
+    g.player_cache = Map.new<str, str>()
+    reset_engine_state(mut g)
+    true
+}
+
+/// Invalida todos los minters y la caché (logout/cambio de cuenta).
+pub fn BotGuardTokenGenerator.invalidate_all(mut g: BotGuardTokenGenerator) {
+    g.player_cache = Map.new<str, str>()
+    reset_engine_state(mut g)
+}
+
+/// Liberación al pasar la app a segundo plano: se destruye el motor pero la
+/// caché de tokens permanece dormida (se limpiará al crear un motor nuevo).
+pub fn BotGuardTokenGenerator.on_backgrounded(mut g: BotGuardTokenGenerator) {
+    reset_engine_state(mut g)
+}
+
+/// Marca el WebView como permanentemente roto.
+pub fn BotGuardTokenGenerator.mark_permanently_broken(mut g: BotGuardTokenGenerator) {
+    g.permanently_broken = true
+    reset_engine_state(mut g)
+}
+
+/// Valida la forma de un token minteado (base64url, longitud razonable).
+pub fn valid_token_shape(token: str) -> bool {
+    let value = token.trim()
+    if value.len() < 40 || value.len() > 240 {
+        return false
+    }
+    for b in std.bytes.of_str(value) {
+        let alnum = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
+        let safe = b == 45 || b == 95 || b == 61 || b == 46
+        if !alnum && !safe {
+            return false
+        }
+    }
+    true
+}
+
+/// API de minteo obligatorio: usa caché si el motor de sesión sigue vivo; si no,
+/// arranca un motor nuevo a través del runtime, mintea el token de video y
+/// devuelve el par con la generación actual.
+pub fn mint_required<RT: BotGuardRuntime>(
+    mut generator: BotGuardTokenGenerator,
+    mut runtime: RT,
+    video_id: str,
+    session_id: str
+) -> PoTokenResult fails { PoTokenError } {
+    if !generator.initialized {
+        fail .MinterNotInitialized
+    }
+    if generator.permanently_broken {
+        fail .WebViewBroken { reason: "el WebView de BotGuard está inutilizable" }
+    }
+    if video_id.is_empty() || session_id.is_empty() {
+        fail .InvalidToken { reason: "videoId y sessionId deben ser no vacíos" }
+    }
+
+    if generator.is_ready_for(session_id) {
+        let cached_player = generator.player_cache.get_cloned(video_id)
+        let cached_session = generator.session_token.clone()
+        match (cached_player, cached_session) {
+            (.Some(player), .Some(session)) => {
+                return PoTokenResult {
+                    player_token: player,
+                    session_token: session,
+                    minter_generation: generator.generation
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Motor ausente o sesión distinta: cerrar el viejo y crear uno nuevo.
+    runtime.close()
+    let session_token = match try runtime.bootstrap(session_id) {
+        .Ok(token) => token,
+        .Err(error) => {
+            match error {
+                .WebViewBroken { .. } => generator.mark_permanently_broken(),
+                _ => reset_engine_state(mut generator)
+            }
+            fail error
+        }
+    }
+    if !valid_token_shape(session_token) {
+        reset_engine_state(mut generator)
+        fail .InvalidToken { reason: "el token de sesión minteado no es válido" }
+    }
+    generator.begin_engine(session_id, session_token.clone())
+
+    let player_token = match try runtime.mint_identifier(video_id) {
+        .Ok(token) => token,
+        .Err(error) => {
+            reset_engine_state(mut generator)
+            fail error
+        }
+    }
+    if !valid_token_shape(player_token) {
+        reset_engine_state(mut generator)
+        fail .InvalidToken { reason: "el token de video minteado no es válido" }
+    }
+
+    generator.cache_player_token(video_id, player_token.clone())
+    PoTokenResult {
+        player_token,
+        session_token,
+        minter_generation: generator.generation
+    }
+}
+
+/// Pre-calienta el motor al arrancar la app (equivalente a `preWarm`): crea el
+/// minter y el token de sesión sin mintear aún un video. Es best-effort y nunca
+/// propaga errores; devuelve `true` si el minter quedó listo.
+pub fn prewarm<RT: BotGuardRuntime>(
+    mut generator: BotGuardTokenGenerator,
+    mut runtime: RT,
+    session_id: str
+) -> bool {
+    if !generator.initialized
+        || generator.permanently_broken
+        || session_id.is_empty()
+    {
+        return false
+    }
+    if generator.is_ready_for(session_id) {
+        return true
+    }
+
+    runtime.close()
+    let token = match try runtime.bootstrap(session_id) {
+        .Ok(value) => value,
+        .Err(_) => {
+            reset_engine_state(mut generator)
+            return false
+        }
+    }
+    if !valid_token_shape(token) {
+        reset_engine_state(mut generator)
+        return false
+    }
+    let _generation = generator.begin_engine(session_id, token)
+    true
+}

@@ -1,0 +1,145 @@
+// NixoMusic · módulo PO Token para YouTube/GVS (adaptación a Blood).
+//
+// Flujo adaptado de ArchiveTune (https://github.com/rukamori/ArchiveTune),
+// archivos utils/potoken/PoTokenResult.kt, playback/stream/GvsPoTokenVerifier.kt
+// y utils/potoken/BotGuardTokenGenerator.kt.
+// © Rukamori y contribuidores de ArchiveTune — GPL-3.0-or-later.
+//
+// Esta librería contiene el núcleo de dominio, puro y verificable, del sistema
+// de Proof of Origin: contratos, errores tipados, política de verificación por
+// rangos, estado del generador/minter y clasificación del binding. La ejecución
+// real de BotGuard (WebView/JS) y el HTTP de YouTube viven en adaptadores
+// externos (sidecar/FFI) detrás de los puertos `Gateway` y `BotGuardRuntime`.
+namespace potoken
+
+/// Tipo de binding de un token GVS. Equivale a `GvsPoTokenBinding` (VIDEO/SESSION).
+@derive(Copy, Eq, Show)
+pub enum GvsPoTokenBinding {
+    /// Token ligado a un video concreto (player request y GVS de video).
+    Video
+    /// Token ligado a la sesión visitante/dataSync (fallback para GVS).
+    Session
+}
+
+/// Resultado de un ciclo de minteo BotGuard. Equivale a `PoTokenResult`.
+///
+/// - `player_token`: ligado al video; va en `serviceIntegrityDimensions.poToken`
+///   y se usa como token GVS de video.
+/// - `session_token`: ligado a la sesión; se conserva como alternativa GVS.
+/// - `minter_generation`: identifica al minter que produjo los tokens; cambia
+///   cuando se descarta/recrea el motor.
+pub struct PoTokenResult {
+    pub player_token: str
+    pub session_token: str
+    pub minter_generation: u64
+}
+
+/// Par de tokens ya preparado para el verificador GVS.
+/// Equivale a `MintedGvsPoTokens`; el token de sesión puede no existir.
+pub struct MintedGvsPoTokens {
+    pub video_token: str
+    pub session_token: Option<str>
+    pub minter_generation: u64
+}
+
+/// Stream verificado (o aceptado de forma inconclusa) listo para reproducir.
+/// Equivale a `VerifiedGvsStream`.
+pub struct VerifiedGvsStream {
+    pub url: str
+    pub binding: GvsPoTokenBinding
+    pub minter_generation: u64
+}
+
+/// Errores tipados del subsistema PO Token.
+///
+/// No se usan fallbacks silenciosos: cada fallo de red, de JS, de WebView, de
+/// cookies o de minter se representa aquí y la capa de reproducción lo traduce
+/// a su excepción específica. Los mensajes no contienen cookies ni tokens.
+pub enum PoTokenError {
+    /// BotGuard/VM no disponible en este entorno.
+    BotGuardUnavailable
+    /// WebView rota, no compatible o permanentemente inutilizable.
+    WebViewBroken { reason: str }
+    /// Timeout durante el arranque en frío del motor.
+    InitTimeout { timeout_ms: u64 }
+    /// Se pidió mintear sin un minter inicializado.
+    MinterNotInitialized
+    /// YouTube rechazó un minter/generación.
+    MinterRejected { generation: u64 }
+    /// El generador/minter fue invalidado (logout, cambio de sesión o descarte).
+    GeneratorInvalidated { generation: u64 }
+    /// YouTube respondió 403 agotados los generadores.
+    HttpForbidden { attempts: u64 }
+    /// Las cookies de sesión de YouTube están incompletas para una sesión con login.
+    IncompleteSessionCookies
+    /// Falta el identificador de sesión/visitante (dataSyncId o visitorData).
+    MissingSessionBinding
+    /// No se pudo obtener la página challenge de YouTube.
+    ChallengeFetchFailed { status: Option<u16> }
+    /// No se pudo obtener el integrity token (GenerateIT).
+    IntegrityTokenFetchFailed { status: Option<u16> }
+    /// Fallo de red inespecífico (sin secretos en el mensaje).
+    Network { kind: str }
+    /// El programa JavaScript de BotGuard falló o devolvió un resultado inválido.
+    JsError { stage: str }
+    /// Timeout de una operación concreta (minteo, snapshot, espera del minter).
+    OperationTimeout { stage: str, timeout_ms: u64 }
+    /// El token minteado no tiene la forma esperada.
+    InvalidToken { reason: str }
+    /// El stream solo expone `signatureCipher` y esta build no incluye el
+    /// descifrado de firma/`n` (lo hace el sidecar/yt-dlp).
+    SignatureCipherRequired { video_id: str }
+}
+
+/// Código estable de cara a logs/CLI (nunca incluye secretos).
+pub fn PoTokenError.code(e: PoTokenError) -> str {
+    match e {
+        .BotGuardUnavailable => "BOTGUARD_UNAVAILABLE"
+        .WebViewBroken { .. } => "WEBVIEW_BROKEN"
+        .InitTimeout { .. } => "INIT_TIMEOUT"
+        .MinterNotInitialized => "MINTER_NOT_INITIALIZED"
+        .MinterRejected { .. } => "MINTER_REJECTED"
+        .GeneratorInvalidated { .. } => "GENERATOR_INVALIDATED"
+        .HttpForbidden { .. } => "PO_TOKEN_HTTP_403"
+        .IncompleteSessionCookies => "INCOMPLETE_SESSION_COOKIES"
+        .MissingSessionBinding => "MISSING_SESSION_BINDING"
+        .ChallengeFetchFailed { .. } => "CHALLENGE_FETCH_FAILED"
+        .IntegrityTokenFetchFailed { .. } => "INTEGRITY_TOKEN_FETCH_FAILED"
+        .Network { .. } => "PO_NETWORK_ERROR"
+        .JsError { .. } => "BOTGUARD_JS_ERROR"
+        .OperationTimeout { .. } => "PO_OPERATION_TIMEOUT"
+        .InvalidToken { .. } => "INVALID_PO_TOKEN"
+        .SignatureCipherRequired { .. } => "SIGNATURE_CIPHER_REQUIRED"
+    }
+}
+
+/// Estado HTTP asociado cuando el fallo tiene uno; 0 si no aplica.
+pub fn PoTokenError.http_status(e: PoTokenError) -> u16 {
+    match e {
+        .HttpForbidden { .. } => 403
+        .ChallengeFetchFailed { status } => status ?? 0
+        .IntegrityTokenFetchFailed { status } => status ?? 0
+        _ => 0
+    }
+}
+
+/// ¿El error representa el rechazo anti-bot/PO_TOKEN que la reproducción debe
+/// traducir a una excepción específica?
+pub fn PoTokenError.is_po_token_failure(e: PoTokenError) -> bool {
+    match e {
+        .HttpForbidden { .. }
+        | .MinterRejected { .. }
+        | .BotGuardUnavailable
+        | .WebViewBroken { .. }
+        | .InitTimeout { .. }
+        | .MinterNotInitialized
+        | .GeneratorInvalidated { .. }
+        | .ChallengeFetchFailed { .. }
+        | .IntegrityTokenFetchFailed { .. }
+        | .JsError { .. }
+        | .OperationTimeout { .. }
+        | .InvalidToken { .. }
+        | .SignatureCipherRequired { .. } => true
+        .IncompleteSessionCookies | .MissingSessionBinding | .Network { .. } => false
+    }
+}

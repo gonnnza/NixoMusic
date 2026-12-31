@@ -7,6 +7,7 @@ use nixomusic_core::{
 use nixomusic_io::{
     Config,
     online_metadata::{MusicBrainz, YouTube},
+    ytdlp::YtDlp,
 };
 
 use crate::{
@@ -58,6 +59,7 @@ pub(crate) fn dispatch(cli: &Cli, action: &MetadataAction) -> Result<i32, Domain
     let provider: Box<dyn RemoteMetadataProvider> = match provider {
         RemoteProvider::Musicbrainz => Box::new(MusicBrainz::new()?),
         RemoteProvider::Youtube => Box::new(YouTube::from_env()?),
+        RemoteProvider::Ytmusic => Box::new(YtDlp::default()),
     };
     let candidates = provider.search(query, limit)?;
     let result = if let Some(track) = track {

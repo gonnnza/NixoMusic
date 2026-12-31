@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<!--
+  NixoMusic · BotGuard / PO Token runner para YouTube GVS.
+
+  Adaptación a partir de po_token.html y BotGuardTokenGenerator.kt de
+  ArchiveTune (https://github.com/rukamori/ArchiveTune):
+    © Rukamori y contribuidores de ArchiveTune — GPL-3.0-or-later.
+  Conserva los nombres de función globales que el puente nativo invoca con
+  evaluateJavascript (runBotGuard, createPoTokenMinter, obtainPoToken) y añade
+  un PoTokenBridge basado en promesas para el adaptador de escritorio/sidecar.
+
+  Por qué existen estos pasos:
+   1. YouTube entrega un "challenge" en la página principal; su intérprete JS
+      (BotGuard VM) se ejecuta aquí porque necesita un entorno tipo navegador.
+   2. El programa BotGuard produce una "señal" (webPoSignalOutput) cuya primera
+      entrada es la fábrica del minter.
+   3. El integrity token de GenerateIT se entrega a esa fábrica UNA sola vez:
+      el minter resultante se reutiliza para todos los identificadores (video y
+      sesión). Recrearlo por token sería lento y quedaría marcado como abuso.
+   4. Cada token se obtiene ligando el minter a un identificador (el videoId o
+      el content binding de sesión) y debe ser un Uint8Array.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>PoToken</title>
+  <script>
+    (function (root) {
+      'use strict';
+
+      // ---------------------------------------------------------------------
+      // Estado global del minter. Una sola instancia por carga de página/VM.
+      // ---------------------------------------------------------------------
+      var bgVmFunctions = null;
+      var bgVm = null;
+      var bgProgram = null;
+      var poTokenMinter = null; // callback de minteo, creado exactamente una vez
+      var poTokenGeneration = 0;
+      var initPromise = null;
+
+      var DEFAULT_VM_WAIT_MS = 10000;
+      var DEFAULT_MINT_TIMEOUT_MS = 5000;
+      var TOKEN_MIN_BYTES = 100;
+      var TOKEN_MAX_BYTES = 140;
+
+      function log(level, code, message) {
+        try {
+          var text = '[' + code + '] ' + message;
+          if (typeof console !== 'undefined' && console[level]) {
+            console[level]('[PoToken] ' + text);
+          }
+        } catch (_) { /* el logging nunca debe romper el flujo */ }
+      }
+
+      function codedError(code, message) {
+        var error = new Error('[' + code + '] ' + message);
+        error.code = code;
+        return error;
+      }
+
+      function isUint8Array(value) {
+        if (value instanceof Uint8Array) return true;
+        // Compatibilidad entre distintos realms/vm contexts.
+        return Object.prototype.toString.call(value) === '[object Uint8Array]';
+      }
+
+      function bytesToBase64(bytes, urlSafe) {
+        var alphabet = urlSafe
+          ? 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+          : 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+        var out = '';
+        for (var i = 0; i < bytes.length; i += 3) {
+          var b0 = bytes[i];
+          var b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+          var b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+          out += alphabet[b0 >> 2];
+          out += alphabet[((b0 & 3) << 4) | (b1 >> 4)];
+          out += i + 1 < bytes.length ? alphabet[((b1 & 15) << 2) | (b2 >> 6)] : '=';
+          out += i + 2 < bytes.length ? alphabet[b2 & 63] : '=';
+        }
+        if (urlSafe) out = out.replace(/=+$/, '');
+        return out;
+      }
+
+      function encodeIdentifier(identifier) {
+        if (isUint8Array(identifier)) return identifier;
+        if (typeof identifier !== 'string') {
+          throw codedError('ID:Type', 'el identificador debe ser string o Uint8Array');
+        }
+        return new TextEncoder().encode(identifier);
+      }
+
+      // ---------------------------------------------------------------------
+      // BotGuard VM: carga del programa y captura de funciones asíncronas.
+      // ---------------------------------------------------------------------
+      function loadBotGuard(challengeData, options) {
+        options = options || {};
+        var waitMs = options.vmWaitMs || DEFAULT_VM_WAIT_MS;
+
+        bgVm = root[challengeData.globalName];
+        bgProgram = challengeData.program;
+        bgVmFunctions = null;
+
+        if (!bgVm) {
+          return Promise.reject(codedError('BG:NoVm', 'VM global not found: ' + challengeData.globalName));
+        }
+        if (!bgVm.a) {
+          return Promise.reject(codedError('BG:NoProgram', 'VM entry function `a` is missing'));
+        }
+
+        var vmFunctionsCallback = function (
+          asyncSnapshotFunction,
+          shutdownFunction,
+          passEventFunction,
+          checkCameraFunction
+        ) {
+          // Capturamos las funciones asíncronas que entrega el programa.
+          bgVmFunctions = {
+            asyncSnapshotFunction: asyncSnapshotFunction,
+            shutdownFunction: shutdownFunction,
+            passEventFunction: passEventFunction,
+            checkCameraFunction: checkCameraFunction
+          };
+        };
+
+        try {
+          bgVm.a(bgProgram, vmFunctionsCallback, true, undefined, function () { /** no-op */ }, [[], []]);
+        } catch (e) {
+          return Promise.reject(codedError('BG:Exec', 'Failed to execute program: ' + (e && e.message)));
+        }
+
+        // Espera acotada a que el callback asíncrono pueble bgVmFunctions.
+        return new Promise(function (resolve, reject) {
+          var started = Date.now();
+          var interval = setInterval(function () {
+            if (bgVmFunctions && bgVmFunctions.asyncSnapshotFunction) {
+              clearInterval(interval);
+              resolve({ vmFunctions: bgVmFunctions, vm: bgVm, program: bgProgram });
+            } else if (Date.now() - started >= waitMs) {
+              clearInterval(interval);
+              reject(codedError('VM:Timeout', 'Timeout waiting for asyncSnapshotFunction after ' + waitMs + 'ms'));
+            }
+          }, 1);
+        });
+      }
+
+      function snapshot(botguard, args) {
+        return new Promise(function (resolve, reject) {
+          if (!botguard.vmFunctions || !botguard.vmFunctions.asyncSnapshotFunction) {
+            reject(codedError('SNAP:NoFn', 'Async snapshot function not found'));
+            return;
+          }
+          try {
+            botguard.vmFunctions.asyncSnapshotFunction(
+              function (response) { resolve(response); },
+              [
+                args.contentBinding,
+                args.signedTimestamp,
+                args.webPoSignalOutput,
+                args.skipPrivacyBuffer
+              ]
+            );
+          } catch (e) {
+            reject(codedError('SNAP:Failed', 'Snapshot failed: ' + (e && e.message)));
+          }
+        });
+      }
+
+      // Ejecuta el intérprete del challenge y corre el programa BotGuard.
+      function runBotGuard(challengeData, options) {
+        var wrapped = challengeData.interpreterJavascript;
+        var interpreterJavascript =
+          wrapped && wrapped.privateDoNotAccessOrElseSafeScriptWrappedValue
+            ? wrapped.privateDoNotAccessOrElseSafeScriptWrappedValue
+            : wrapped;
+
+        if (typeof interpreterJavascript === 'string' && interpreterJavascript.length > 0) {
+          // El código del intérprete define el global de la VM en este realm.
+          try {
+            new Function(interpreterJavascript)();
+          } catch (e) {
+            return Promise.reject(codedError('BG:Interpreter', 'Interpreter failed to load: ' + (e && e.message)));
+          }
+        } else {
+          return Promise.reject(codedError('BG:NoInterpreter', 'No interpreter JavaScript in challenge'));
+        }
+
+        var webPoSignalOutput = [];
+        return loadBotGuard({
+          globalName: challengeData.globalName,
+          program: challengeData.program
+        }, options).then(function (botguard) {
+          return snapshot(botguard, { webPoSignalOutput: webPoSignalOutput }).then(function (botguardResponse) {
+            return { webPoSignalOutput: webPoSignalOutput, botguardResponse: botguardResponse };
+          });
+        });
+      }
+
+      // ---------------------------------------------------------------------
+      // Minter: se crea UNA sola vez con el integrity token y se reutiliza.
+      // ---------------------------------------------------------------------
+      function createPoTokenMinter(webPoSignalOutput, integrityToken) {
+        if (poTokenMinter) {
+          log('warn', 'MINTER:Reuse', 'createPoTokenMinter called again; keeping the existing minter');
+          return Promise.resolve(poTokenMinter);
+        }
+
+        var getMinter = webPoSignalOutput && webPoSignalOutput[0];
+        if (!getMinter) {
+          throw codedError('PMD:Undefined', 'webPoSignalOutput[0] is not defined');
+        }
+        if (typeof getMinter !== 'function') {
+          throw codedError('PMD:NotFunction', 'webPoSignalOutput[0] is not a function');
+        }
+
+        var integrityBytes = typeof integrityToken === 'string'
+          ? new TextEncoder().encode(integrityToken)
+          : integrityToken;
+
+        return Promise.resolve()
+          .then(function () { return getMinter(integrityBytes); })
+          .then(function (mintCallback) {
+            // getMinter puede ser síncrono o devolver una Promise.
+            return mintCallback && typeof mintCallback.then === 'function' ? mintCallback : mintCallback;
+          })
+          .then(function (mintCallback) {
+            if (!mintCallback) throw codedError('APF:Undefined', 'mintCallback is undefined');
+            if (typeof mintCallback !== 'function') {
+              throw codedError('APF:NotFunction', 'mintCallback is not a function');
+            }
+            poTokenMinter = mintCallback;
+            poTokenGeneration += 1;
+            log('info', 'MINTER:Ready', 'PoToken minter created (generation ' + poTokenGeneration + ')');
+            return poTokenMinter;
+          })
+          .catch(function (e) {
+            if (e && e.code) throw e;
+            throw codedError('GMC:Failed', 'getMinter() failed: ' + (e && e.message));
+          });
+      }
+
+      // ---------------------------------------------------------------------
+      // Mint de un token ligado a un identificador (video o sesión).
+      // ---------------------------------------------------------------------
+      function obtainPoToken(identifier) {
+        if (!poTokenMinter) {
+          return Promise.reject(codedError('MNT:NotInit', 'Minter not initialized; call createPoTokenMinter first'));
+        }
+
+        var idBytes;
+        try {
+          idBytes = encodeIdentifier(identifier);
+        } catch (e) {
+          return Promise.reject(e);
+        }
+
+        return Promise.resolve()
+          .then(function () { return poTokenMinter(idBytes); })
+          .then(function (result) {
+            // El callback puede ser síncrono o asíncrono.
+            return result && typeof result.then === 'function' ? result : result;
+          })
+          .then(function (result) {
+            if (!result) throw codedError('YNJ:Undefined', 'Mint result is undefined');
+            if (!isUint8Array(result)) {
+              var kind = Object.prototype.toString.call(result);
+              throw codedError('ODM:Invalid', 'Mint result is not Uint8Array: ' + kind);
+            }
+            if (result.length < TOKEN_MIN_BYTES || result.length > TOKEN_MAX_BYTES) {
+              log('warn', 'ODM:Size', 'Token length ' + result.length + ' outside expected ~110-128 bytes');
+            }
+            return result;
+          })
+          .catch(function (e) {
+            if (e && e.code) throw e;
+            throw codedError('MNT:Failed', 'mintCallback() failed: ' + (e && e.message));
+          });
+      }
+
+      function withTimeout(promise, ms, code) {
+        var timer;
+        var timeout = new Promise(function (_, reject) {
+          timer = setTimeout(function () {
+            reject(codedError(code, 'Timed out after ' + ms + 'ms'));
+          }, ms);
+        });
+        return Promise.race([promise, timeout]).then(
+          function (v) { clearTimeout(timer); return v; },
+          function (e) { clearTimeout(timer); throw e; }
+        );
+      }
+
+      // ---------------------------------------------------------------------
+      // Bridge de alto nivel para el adaptador de escritorio/sidecar.
+      // ---------------------------------------------------------------------
+      var PoTokenBridge = {
+        /// Ejecuta BotGuard y crea el minter. Idempotente: el minter se crea una vez.
+        init: function (options) {
+          options = options || {};
+          if (poTokenMinter) {
+            return Promise.resolve({ generation: poTokenGeneration, reused: true });
+          }
+          if (initPromise) return initPromise;
+
+          initPromise = Promise.resolve().then(function () {
+            if (!options.challenge) throw codedError('INIT:NoChallenge', 'missing challenge');
+            if (!options.integrityToken) throw codedError('INIT:NoIntegrity', 'missing integrityToken');
+            return runBotGuard(options.challenge, { vmWaitMs: options.vmWaitMs })
+              .then(function (bg) {
+                return createPoTokenMinter(bg.webPoSignalOutput, options.integrityToken);
+              })
+              .then(function () {
+                return { generation: poTokenGeneration, reused: false };
+              });
+          }).catch(function (e) {
+            // Un fallo de inicialización permite reintentar en la próxima llamada.
+            initPromise = null;
+            log('error', e.code || 'INIT:Failed', e.message || String(e));
+            throw e;
+          });
+          return initPromise;
+        },
+
+        mintBytes: function (identifier, timeoutMs) {
+          return withTimeout(
+            obtainPoToken(identifier),
+            timeoutMs || DEFAULT_MINT_TIMEOUT_MS,
+            'MINT:Timeout'
+          );
+        },
+
+        mintBase64Url: function (identifier, timeoutMs) {
+          return this.mintBytes(identifier, timeoutMs).then(function (bytes) {
+            return bytesToBase64(bytes, true);
+          });
+        },
+
+        /// Equivalente a PoTokenResult: token de video + token de sesión + generación.
+        mintPair: function (videoId, sessionId, timeoutMs) {
+          var self = this;
+          return this.mintBase64Url(videoId, timeoutMs).then(function (playerToken) {
+            return self.mintBase64Url(sessionId, timeoutMs).then(function (sessionToken) {
+              return {
+                playerToken: playerToken,
+                sessionToken: sessionToken,
+                minterGeneration: poTokenGeneration
+              };
+            });
+          });
+        },
+
+        generation: function () { return poTokenGeneration; },
+
+        // Hooks de prueba / ciclo de vida del sidecar.
+        _reset: function () {
+          poTokenMinter = null;
+          poTokenGeneration = 0;
+          initPromise = null;
+          bgVmFunctions = null;
+          bgVm = null;
+          bgProgram = null;
+        },
+        _setMinterForTest: function (fn) { poTokenMinter = fn; }
+      };
+
+      // API global compatible con el puente Kotlin (funciones sueltas) y el bridge.
+      root.runBotGuard = runBotGuard;
+      root.createPoTokenMinter = createPoTokenMinter;
+      root.obtainPoToken = obtainPoToken;
+      root.PoTokenBridge = PoTokenBridge;
+      root.PoTokenInternals = {
+        bytesToBase64: bytesToBase64,
+        isUint8Array: isUint8Array
+      };
+    })(typeof window !== 'undefined' ? window : globalThis);
+  </script>
+</head>
+<body></body>
+</html>

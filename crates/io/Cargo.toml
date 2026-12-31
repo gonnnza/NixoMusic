@@ -25,6 +25,8 @@ playback = ["dep:rodio"]
 online-metadata = ["dep:reqwest", "dep:serde_json"]
 downloads = ["dep:reqwest", "dep:same-file", "dep:tempfile"]
 plugins = ["dep:wasmi", "dep:serde_json", "dep:tempfile", "downloads"]
+ytdlp = ["dep:serde_json"]
 
 [dev-dependencies]
+tempfile.workspace = true
 wat = "1.264"

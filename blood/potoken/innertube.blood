@@ -1,0 +1,180 @@
+// Cliente InnerTube (YouTube Music) orientado a resolución de streams con PO
+// tokens. Esta capa es pura: construye peticiones y parsea respuestas. El
+// transporte HTTPS (curl/sidecar) vive en `transport.blood`.
+//
+// Equivalente conceptual a YoutubeiStreamRepository + YoutubeiStreamRequest de
+// ArchiveTune, adaptado al núcleo Blood de NixoMusic.
+namespace potoken
+
+pub const SEARCH_ENDPOINT: str =
+    "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
+pub const PLAYER_ENDPOINT: str =
+    "https://music.youtube.com/youtubei/v1/player?prettyPrint=false"
+pub const WEB_REMIX_VERSION: str = "1.20250310.01.00"
+pub const WEB_REMIX_UA: str =
+    "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"
+
+/// Tokens que se adjuntan a la petición `player`. Cadena vacía = ausente.
+pub struct PlayerTokens {
+    pub video_po_token: str
+    pub session_po_token: str
+}
+
+pub struct StreamFormat {
+    pub itag: u64
+    pub mime_type: str
+    pub url: Option<str>
+    pub signature_cipher: Option<str>
+    pub bitrate: u64
+    pub content_length: u64
+    pub is_audio: bool
+}
+
+fn json_escape(value: str) -> str {
+    value
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+}
+
+/// Construye el cuerpo JSON del endpoint `player`.
+///
+/// - `video_po_token` viaja en `serviceIntegrityDimensions.poToken` (lo que
+///   YouTube integra a la prueba de integridad del reproductor) y también como
+///   `videoPoToken` para el constructor interno.
+/// - `session_po_token` se conserva como `sessionPoToken` para las variantes
+///   ligadas a la sesión.
+pub fn build_player_request(
+    video_id: str,
+    hl: str,
+    gl: str,
+    tokens: PlayerTokens
+) -> str {
+    let ver = WEB_REMIX_VERSION
+    let ua = WEB_REMIX_UA
+    let vid = json_escape(video_id)
+    let lang = json_escape(hl)
+    let region_code = json_escape(gl)
+    let video_token = json_escape(tokens.video_po_token)
+    let session_token = json_escape(tokens.session_po_token)
+
+    let session_field = if tokens.session_po_token.len() > 0 {
+        "\"sessionPoToken\":\"$session_token\","
+    } else {
+        ""
+    }
+    let video_field = if tokens.video_po_token.len() > 0 {
+        "\"videoPoToken\":\"$video_token\","
+    } else {
+        ""
+    }
+    let integrity_field = if tokens.video_po_token.len() > 0 {
+        "\"serviceIntegrityDimensions\":{\"poToken\":\"$video_token\"},"
+    } else {
+        ""
+    }
+
+    "{\"context\":{\"client\":{\"clientName\":\"WEB_REMIX\",\"clientVersion\":\"$ver\",\"hl\":\"$lang\",\"gl\":\"$region_code\",\"platform\":\"DESKTOP\",\"userAgent\":\"$ua\"}},\"videoId\":\"$vid\",\"contentCheckOk\":true,\"playbackContext\":{\"contentPlaybackContext\":{\"html5Preference\":\"HTML5_PREF_WANTS\"}},$session_field$video_field$integrity_field\"racyCheckOk\":true}"
+}
+
+fn parse_format(f: std.json.Cursor) -> StreamFormat fails { std.json.Bad } {
+    let mime_type = f.opt_str("mimeType")?.unwrap_or("")
+    let url = f.opt_str("url")?
+    let signature_cipher = f.opt_str("signatureCipher")?
+    let itag = f.opt_u64("itag")?.unwrap_or(0)
+    let bitrate = f.opt_u64("bitrate")?.unwrap_or(0)
+    let length_text = f.opt_str("contentLength")?.unwrap_or("0")
+    let content_length = std.num.parse_u64(length_text) ?? 0
+    let is_audio = mime_type.contains("audio")
+    StreamFormat {
+        itag,
+        mime_type,
+        url,
+        signature_cipher,
+        bitrate,
+        content_length,
+        is_audio
+    }
+}
+
+/// Parsea `streamingData.adaptiveFormats` (o `formats`) de una respuesta player.
+pub fn parse_player_streams(body: str) -> Vec<StreamFormat> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(body))
+    let out = Vec.new<StreamFormat>()
+    let streaming = match root.opt_field("streamingData")? {
+        .Some(c) => c,
+        .None => return out
+    }
+    let formats = match streaming.opt_field("adaptiveFormats")? {
+        .Some(c) => c,
+        .None => match streaming.opt_field("formats")? {
+            .Some(c) => c,
+            .None => return out
+        }
+    }
+    // YouTube expone pocas decenas de formatos; un techo fijo evita un bucle
+    // sobre un array potencialmente hostil.
+    for i in 0..64 {
+        let item = match try formats.index(i) {
+            .Ok(c) => c,
+            .Err(_) => break
+        }
+        out.push(parse_format(item)?)
+    }
+    out
+}
+
+fn audio_score(format: StreamFormat) -> u64 {
+    let direct = if format.url.is_some() { 1_000_000 } else { 0 }
+    direct + format.bitrate
+}
+
+/// Elige el mejor formato de audio: prioriza URL directa (sin cipher) y luego
+/// mayor bitrate.
+pub fn select_audio_stream(formats: Vec<StreamFormat>) -> Option<StreamFormat> {
+    let best: Option<StreamFormat> = .None
+    for format in formats {
+        if format.is_audio {
+            let replace = match best {
+                .None => true,
+                .Some(current) => audio_score(format) > audio_score(current)
+            }
+            if replace {
+                best = .Some(format.clone())
+            }
+        }
+    }
+    best
+}
+
+/// Devuelve la URL reproducible con `pot` adjunto. Si el formato solo trae
+/// `signatureCipher`, informa el error tipado de descifrado en vez de inventar.
+pub fn attach_po_token(
+    format: StreamFormat,
+    video_id: str,
+    video_po_token: str
+) -> str fails { PoTokenError } {
+    match format.url {
+        .Some(direct_url) => set_query_param(direct_url, "pot", video_po_token),
+        .None => match format.signature_cipher {
+            .Some(_) => fail .SignatureCipherRequired { video_id: video_id.clone() },
+            .None => fail .InvalidToken { reason: "formato sin url ni signatureCipher" }
+        }
+    }
+}
+
+/// Atajo puro: respuesta player -> mejor audio -> URL con pot.
+pub fn resolve_direct_audio_url(
+    player_body: str,
+    video_id: str,
+    video_po_token: str
+) -> str fails { std.json.Bad, PoTokenError } {
+    let formats = parse_player_streams(player_body)?
+    let chosen = match select_audio_stream(formats) {
+        .Some(format) => format,
+        .None => fail .InvalidToken { reason: "la respuesta player no contiene audio" }
+    }
+    attach_po_token(chosen, video_id, video_po_token)?
+}

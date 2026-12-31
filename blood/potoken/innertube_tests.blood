@@ -1,0 +1,63 @@
+// Tests del constructor player y del parser de streams InnerTube.
+namespace potoken
+
+const PLAYER_FIXTURE: str = "{\"streamingData\":{\"adaptiveFormats\":[{\"itag\":140,\"mimeType\":\"audio/mp4\",\"bitrate\":129000,\"contentLength\":\"5000000\",\"url\":\"https://rr1.example/videoplayback?itag=140&mime=audio\"},{\"itag\":251,\"mimeType\":\"audio/webm\",\"bitrate\":160000,\"signatureCipher\":\"s=abc%3D&url=https%3A%2F%2Frr2.example%2Fvideoplayback\"}]}}"
+
+test "inner: la peticion player incluye video y session PO token" {
+    let request = build_player_request(
+        "vid123",
+        "es",
+        "US",
+        PlayerTokens { video_po_token: "vtok", session_po_token: "stok" }
+    )
+    assert request.contains("\"videoId\":\"vid123\"")
+    assert request.contains("WEB_REMIX")
+    assert request.contains("\"poToken\":\"vtok\"")
+    assert request.contains("\"sessionPoToken\":\"stok\"")
+    assert request.contains("\"videoPoToken\":\"vtok\"")
+}
+
+test "inner: sin tokens no se inyectan campos PO" {
+    let request = build_player_request(
+        "vid123",
+        "es",
+        "ES",
+        PlayerTokens { video_po_token: "", session_po_token: "" }
+    )
+    assert request.contains("\"videoId\":\"vid123\"")
+    assert !request.contains("poToken")
+    assert !request.contains("sessionPoToken")
+}
+
+test "inner: parsea formatos de audio y contentLength" {
+    let formats = parse_player_streams(PLAYER_FIXTURE)?
+    assert formats.len() == 2
+    assert formats[0].itag == 140
+    assert formats[0].is_audio
+    assert formats[0].content_length == 5_000_000
+    assert formats[0].url.is_some()
+    assert formats[1].signature_cipher.is_some()
+}
+
+test "inner: elige URL directa y adjunta pot" {
+    let url = resolve_direct_audio_url(PLAYER_FIXTURE, "vid123", "pot123")?
+    assert url.contains("itag=140")
+    assert url.contains("pot=pot123")
+}
+
+test "inner: un formato cifrado sin URL da error tipado" {
+    let cipher_only = StreamFormat {
+        itag: 251,
+        mime_type: "audio/webm",
+        url: .None,
+        signature_cipher: .Some("s=abc"),
+        bitrate: 160_000,
+        content_length: 1,
+        is_audio: true
+    }
+    let result = try attach_po_token(cipher_only, "vidXYZ", "tok")
+    match result {
+        .Err(.SignatureCipherRequired { video_id }) => assert video_id == "vidXYZ",
+        _ => assert false
+    }
+}

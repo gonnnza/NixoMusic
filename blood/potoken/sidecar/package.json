@@ -1,0 +1,14 @@
+{
+  "name": "sidecar",
+  "version": "1.0.0",
+  "description": "Servidor HTTP **sin dependencias npm** que expone los PO tokens al cliente InnerTube escrito en Blood. Mantiene la semántica del minter único y la rotación por generación.",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "type": "commonjs",
+  "dependencies": {
+    "bgutils-js": "^4.0.3"
+  }
+}
