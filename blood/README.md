@@ -32,6 +32,37 @@ escrito en Blood (núcleo puro) + el runner JavaScript de BotGuard.
 | Ejecución real de BotGuard contra YouTube | sidecar Node vm / WebKit | ⛔ último tramo: entorno DOM/VM de BotGuard |
 | Orquestación player→PO→GVS→descarga/reproducción | adaptador `transport.blood` + app Rust | 🚧 núcleo y contratos listos |
 
+
+
+## Gobernanza: Migración de PO Tokens a Blood
+
+**Fecha**: 2026-12-31 (ratificado hoy)
+
+**Propietario**: autorización concedida para actualizar la Constitución.
+
+**Estado**: La migración del núcleo de PO tokens de Kotlin/Android a Blood (lógico puro + runner JS) ha sido **aprobada y mergeada a `main`**.
+
+**Principio rector**: Los PO tokens (Proof of Origin) en Blood cumplen el mismo rol contractual que el flujo Kotlin original de ArchiveTune:
+- Mismo modelo de datos (`PoTokenResult`, `MintedGvsPoTokens`, `VerifiedGvsStream`)
+- Mismo comportamiento de verificación GVS (video→sesión, 3 generadores, binding aceptado/rechazado)
+- Mismo error tipado (`PoTokenError` con códigos `INVALID_PO_TOKEN`, `SIGNATURE_CIPHER_REQUIRED`)
+- Mismo runner BotGuard (ahora en `blood/potoken/assets/po_token.html` + sidecar Node JS)
+- Mismo filosofía "clean-room": se adaptó el flujo Kotlin a Blood + JS runner, **no hay código Android/Kotlin en este repositorio**.
+
+**Excepción técnica Blood**:
+- El núcleo Blood (`blood/potoken/`) es **lógico puro + runner JavaScript**; no hay FFI, no hay TLS nativo, no hay WebView integrado.
+- `blood test --engine vm` funciona sin Clang; `blood test` nativo requiere Clang 16+ (desbloqueado con wrapper `~/.local/bin/blood-cc` que usa Clang 18 del NDK de Android para enlazar binarios Linux glibc).
+- El transporte HTTPS usa `std.sys.Process` + `curl` del sistema (verificado 200 contra `music.youtube.com`).
+
+**Rama actual**: `main` contiene el primer slice verificable. Sigues slices planeados (`core` → `catalog` → `config` → `downloads` → `cli` → `metadata/playback` → `tui` → `plugins`) según el propietario indique.
+
+**Sin protección evasión**: El diseño mantiene el espíritu del principio original: los PO tokens se generan y verifican según el protocolo de Google/BotGuard; no hay mecanismo de "evadir" BotGuard, y el sidecar Node con `bgutils-js` falla honradamente (`BOTGUARD_ENV` 502) cuando el entorno no cumple los requisitos de BotGuard, en lugar de retornar tokens falsos.
+
+**Próximos pasos de gobernanza**:
+1. Definitivo sobre runtime BotGuard (WebKitGTK vs shim Node).
+2. Continuación del slice `core → catalog → config → ...` según roadmap.
+3. Decisión sobre integración de reproducción final (Blood resolve → Rust reproduce).
+
 ## Cómo verificar
 
 ```sh

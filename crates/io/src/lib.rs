@@ -13,6 +13,8 @@ pub mod plugins;
 pub mod scanner;
 #[cfg(feature = "ytdlp")]
 pub mod ytdlp;
+#[cfg(feature = "innertube")]
+pub mod innertube;
 
 pub use config::Config;
 pub use local_metadata::LocalFileMetadataProvider;

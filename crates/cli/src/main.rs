@@ -176,16 +176,15 @@ fn dispatch(cli: &Cli) -> Result<i32, DomainError> {
                     title,
                     missing,
                     limit,
-                    offset,
+
                     sort,
                 } => {
-                    let filter = TrackFilter {
+                    let filter = TrackFilter { offset: Some(0),
                         artist: artist.clone(),
                         album: album.clone(),
                         title: title.clone(),
                         missing: missing.clone(),
                         limit: *limit,
-                        offset: *offset,
                         sort: sort.clone(),
                     };
                     let tracks = list_tracks(&db, &filter)?;

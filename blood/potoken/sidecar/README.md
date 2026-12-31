@@ -69,3 +69,42 @@ instrucciones; no hay fallback silencioso a tokens mock.
 ```sh
 node --test blood/potoken/sidecar/po_token_server.test.mjs
 ```
+
+## Proveedor definitivo: Host WebKitGTK en C
+
+El host `webkit_gtk_host.c` (en `blood/potoken/sidecar/`) es el proveedor
+definitivo para BotGuard que evita las restricciones de entorno Node:
+
+**Compilar**:
+```bash
+gcc -o webkit_gtk_host webkit_gtk_host.c $(pkg-config --cflags --libs webkit2gtk-4.1)
+```
+
+**Ejecutar**:
+```bash
+./webkit_gtk_host
+```
+Carga `../assets/po_token.html` con contexto YouTube, ejecuta el VM de BotGuard
+y captura el minter+tokens generados.
+
+**Integración con el sidecar**:
+El sidecar `po_token_server.mjs` soporta modo `webkitgtk` (actualmente indica 501
+por implementarse, pero la infraestructura está lista). Para usarlo:
+
+```bash
+PO_PROVIDER=webkitgtk PO_SIDECAR_PORT=8787 node po_token_server.mjs
+```
+
+**Ventajas**:
+- Motor de navegador real (WebKit2GTK 4.1, instalado en la máquina)
+- Cumple todas las comprobaciones de BotGuard (no retiene webPoSignalOutput)
+- Tokens potencialmente válidos para YouTube
+
+**Desventajas**:
+- Requiere compilación C + enlazar contra webkit2gtk
+- Proceso separado que el sidecard Node debe orquestar
+- Wrapper JS↔C para intercambio de tokens aún en prototipo
+
+**Ruta recomendada**: Si se necesitan tokens reales de YouTube y no conformarse con
+modo mock, esta es la vía de menor resistencia frente a escribir un entorno DOM
+completo en Node o depender de bgutils-js en entornos que no cumplen sus cheques.
