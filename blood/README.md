@@ -23,12 +23,14 @@ escrito en Blood (núcleo puro) + el runner JavaScript de BotGuard.
 | `BotGuardTokenGenerator` (estado, generación, caché, descarte, invalidación, background) | `potoken/generator.blood` | ✅ tests |
 | Validación de sesión/cookies y content binding | `potoken/generator.blood` | ✅ tests |
 | Política de reproducción (SABR, `missing/unverified/video/session`, bot/PO_TOKEN) | `potoken/playback.blood` | ✅ tests |
+| Request `player` InnerTube con PO tokens y parser `streamingData` | `potoken/innertube.blood` | ✅ tests |
 | Runner BotGuard + minter único + timeouts + `Uint8Array` | `potoken/assets/po_token.html` | ✅ 8 tests Node |
-| Tests Blood | `potoken/potoken_tests.blood` | ✅ 31/31 VM |
+| Tests Blood | `potoken/potoken_tests.blood` + `innertube_tests.blood` | ✅ 38/38 VM y nativo |
 | Tests JavaScript | `potoken/js/po_token.test.mjs` | ✅ 8/8 Node |
-| Adaptador HTTP real (range requests a YouTube) | — | ⛔ pendiente (requiere Clang/FFI o sidecar) |
-| Ejecución real de BotGuard contra YouTube | — | ⛔ pendiente de red + runtime WebView/Node |
-| Resolución de streams InnerTube y reproducción remota | — | ⛔ no existe en NixoMusic (hoy solo archivos locales) |
+| Transporte HTTPS nativo | `std.sys.Process` + `curl` del sistema | ✅ verificado 200 contra YouTube |
+| Sidecar Node de PO tokens (HTTP localhost) | `potoken/sidecar/` | 🚧 contrato; modo mock para wiring |
+| Ejecución real de BotGuard contra YouTube | sidecar Node vm / WebKit | ⛔ último tramo: entorno DOM/VM de BotGuard |
+| Orquestación player→PO→GVS→descarga/reproducción | adaptador `transport.blood` + app Rust | 🚧 núcleo y contratos listos |
 
 ## Cómo verificar
 
@@ -45,12 +47,29 @@ blood lint          # 0 hallazgos
 node --test potoken/js/po_token.test.mjs
 ```
 
-Los builds nativos (`blood build`) y los paquetes con FFI/`http`/`tls`/`tui`
-necesitan **Clang 16+ y lld**. En esta máquina solo hay GCC y el Clang 18 del
-NDK de Android (orientado a Android); no hay Clang de sistema ni `sudo` sin
-contraseña. Por eso la lógica pura se verifica con `--engine vm`; los
-adaptadores nativos se activarán al instalar `clang lld`
-(`sudo apt install clang lld`).
+### Build nativo sin `sudo` (esta máquina, Arch)
+
+Blood exige Clang 16+. No hay Clang de sistema, pero el Clang 18 del NDK de
+Android (`~/Android/Sdk/ndk/27.1.12297006/.../linux-x86_64/bin/clang`) puede
+enlazar binarios **Linux glibc** con el target y sysroot correctos. Se usa un
+wrapper `~/.local/bin/blood-cc`:
+
+```sh
+NDK="$HOME/Android/Sdk/ndk/27.1.12297006/toolchains/llvm/prebuilt/linux-x86_64"
+exec "$NDK/bin/clang" --target=x86_64-pc-linux-gnu --sysroot=/ \
+  -B/usr/lib/gcc/x86_64-pc-linux-gnu/16.2.1 \
+  -L/usr/lib/gcc/x86_64-pc-linux-gnu/16.2.1 "$@"
+export BLOOD_CC="$HOME/.local/bin/blood-cc"
+blood test          # 38 tests nativos
+```
+
+Con esto `blood run`/`blood test` nativos funcionan. Para HTTPS sin paquetes
+externos (el `blood pkg add http` clona el monorepo y excede el timeout), el
+adaptador invoca al `curl` del sistema mediante `std.sys.Process` (HTTPS real
+verificado contra `https://music.youtube.com` → 200).
+
+Los paquetes con FFI/`tls.awslc`/`tui` pueden requerir además `lld`/libs de
+sistema; la ruta actual evita FFI usando `curl` y un sidecar Node por localhost.
 
 ## Mapeo con el encargo y con ArchiveTune
 
