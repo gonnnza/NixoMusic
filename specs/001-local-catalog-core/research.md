@@ -5,7 +5,7 @@
 
 ## R-001: Lenguaje, edición y MSRV
 
-- **Decision**: Rust 1.101.0 (estable instalada), `edition = "2024"`, MSRV declarada `1.85` (baseline de edition 2024), CMake no requerido.
+- **Decision**: Rust 1.101.0 (estable instalada), `edition = "2024"`, MSRV declarada `1.89` (exigida por `lofty 0.26.0`, `rusqlite 0.44.0`, `ratatui 0.30.2`, `uuid 1.30.1`), sin dependencias C externas.
 - **Rationale**: la toolchain local ya está disponible; edition 2024 habilita `gen` y mejoras de manejo de `unsafe`, coherente con `#![forbid(unsafe_code)]`.
 - **Alternativas consideradas**: Rust 2021 (sin ventaja), Rust nightly (inaceptable para MVP estable).
 
@@ -29,12 +29,25 @@
   - `redb`/`sled`: sin SQL ad-hoc para búsquedas por artista/álbum/auditoría.
   - SQLite del sistema (`!bundled`): versiones dispares entre plataformas.
 
-## R-004: Migraciones de esquema
+## R-004: Migraciones de esquema (revisado durante Phase 1)
 
-- **Decision**: `refinery 0.10.0` con `embed_migrations!`, migraciones SQL numeradas en `crates/catalog/migrations/`, tabla `refinery_migrations`.
-- **Rationale**: migraciones idempotentes y transaccionales embebidas en el binario, con detección explícita de versión futura; cumple FR-004 y el caso borde «BD de versión superior».
-- **Alternativas consideradas**: `PRAGMA user_version` manual (menos dependencias pero reinventa el registro y el chequeo de versión), `diesel` (ORM pesado para este dominio).
-- **Regla de seguridad**: si la BD declara una migración aún no conocida por el binario → error de configuración (exit 4) y **nunca** borrado destructivo (a diferencia de `fallbackToDestructiveMigration` de ArchiveTune).
+- **Decisión final**: runner propio y transaccional en `crates/catalog/src/migrations.rs`
+  (~60 LOC), con SQL numerado embebido (`include_str!` desde
+  `crates/catalog/migrations/`), tabla `schema_migrations(version INTEGER PRIMARY KEY,
+  name TEXT, applied_at TEXT)` y `PRAGMA user_version` sincronizado.
+- **Motivo del cambio**: `refinery 0.10.0` restringe `rusqlite` a `>=0.23, <=0.40`,
+  lo que provoca un conflicto `links = "sqlite3"` con `rusqlite 0.44.0` (R-003).
+  El runner propio elimina esa dependencia, mantiene FR-004 y permite control
+  exacto del error `DB_VERSION_AHEAD` (Principio VIII).
+- **Rationale**: migraciones idempotentes y transaccionales embebidas en el
+  binario, con detección explícita de versión futura; cumple FR-004 y el caso
+  borde «BD de versión superior».
+- **Alternativas consideradas**: fijar `rusqlite 0.40` para conservar `refinery`
+  (depende de una versión antigua y añade `config`/`toml` propios), `diesel`
+  (ORM pesado para este dominio).
+- **Regla de seguridad**: si la BD declara una versión mayor que la máxima
+  conocida por el binario → `DomainError::DbVersionAhead` (exit 4) y **nunca**
+  borrado destructivo (a diferencia de `fallbackToDestructiveMigration` de ArchiveTune).
 
 ## R-005: CLI y contrato de salida
 
@@ -79,6 +92,6 @@
 | Versión de Rust / edición | 1.101.0, edition 2024, MSRV 1.85 |
 | Librería de tags | `lofty 0.26.0` (sin ffprobe) |
 | Motor de BD | `rusqlite 0.44.0` bundled + WAL |
-| Migraciones | `refinery 0.10.0`, sin fallback destructivo |
+| Migraciones | runner transaccional propio (`schema_migrations` + `PRAGMA user_version`), sin fallback destructivo |
 | Framework CLI / TUI | `clap 4.6.10` / `ratatui 0.30.2` + `crossterm 0.29.0` |
 | Normalización / walker / config | `unicode-normalization`, `walkdir`, `toml` + `dirs` |

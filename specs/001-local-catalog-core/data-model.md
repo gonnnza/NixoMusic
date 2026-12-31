@@ -1,6 +1,6 @@
 # Data Model: Catálogo Local (001)
 
-**Feature**: `001-local-catalog-core` | **Storage**: SQLite embebida (`catalog.db`, WAL, migraciones `refinery`).
+**Feature**: `001-local-catalog-core` | **Storage**: SQLite embebida (`catalog.db`, WAL, migraciones SQL transaccionales con `schema_migrations`).
 Inspirada en el dominio de `song.db` de ArchiveTune, recortada al alcance local de `001` y sin dependencias Android.
 
 ## Entidades
@@ -55,8 +55,11 @@ Estructura mínima reservada por FR-004: `playlist(id, name, description, create
 ### `local_music_alias`
 `canonical_id TEXT`, `alias_kind TEXT` (`path`), `alias_value TEXT UNIQUE`, `created_at TEXT`. Permite conservar `track.id` cuando un archivo se renombra: si aparece un `path` previamente aliasado, se reutiliza el `canonical_id` y se actualiza `track.path`.
 
-### `refinery_migrations`
-Gestionada por `refinery 0.10.0`. Si contiene una versión mayor que la máxima conocida por el binario → error `DB_VERSION_AHEAD` (exit 4), sin borrado.
+### `schema_migrations`
+`version INTEGER PRIMARY KEY`, `name TEXT NOT NULL`, `applied_at TEXT NOT NULL`.
+Gestionada por el runner de `crates/catalog/src/migrations.rs` junto con
+`PRAGMA user_version`. Si la BD declara una versión mayor que la máxima conocida
+por el binario → `DomainError::DbVersionAhead` (exit 4), sin borrado (R-004).
 
 ## Índices
 - `idx_track_path` (UNIQUE, implícito), `idx_track_title_norm`, `idx_track_fingerprint`, `idx_track_date_modified`

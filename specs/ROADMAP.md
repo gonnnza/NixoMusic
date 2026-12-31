@@ -13,6 +13,19 @@
 | `005-plugin-modules` | Módulos de proveedor (JSON-RPC subproceso / WASM) | Módulos `.arch` | Planificada |
 | `006-tui-complete` | TUI completa (biblioteca, detalles, descargas, ajustes) | UI Jetpack Compose | Planificada |
 
+## Estado de implementación (2026-12-31)
+
+- `001` Phase 1 (Setup) y Phase 2 (Foundational) completadas y verificadas
+  (`cargo test -p nixomusic-core -p nixomusic-catalog -p nixomusic-io`: 6/6 OK).
+- Cambio de diseño registrado en `research.md` R-004: migraciones propias en
+  lugar de `refinery` (conflicto de `links = "sqlite3"` con `rusqlite 0.44.0`).
+- MSRV ajustada a 1.89 según requisitos reales de las dependencias.
+
+## Ramas
+
+`main` (baseline + avances) · `migracion` (rama de trabajo de migración) ·
+`blood` (integrada vía merge en `migracion` y `main`). Ver `docs/BRANCHES.md`.
+
 ## Decisiones de alcance (2026-12-31)
 
 - **ADR-001 — Plataforma**: exclusivamente PC/desktop. ArchiveTune es móvil;

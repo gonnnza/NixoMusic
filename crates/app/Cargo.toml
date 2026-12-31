@@ -1,0 +1,13 @@
+[package]
+name = "nixomusic-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+nixomusic-core.workspace = true
+nixomusic-catalog.workspace = true
+nixomusic-io.workspace = true
+tracing.workspace = true

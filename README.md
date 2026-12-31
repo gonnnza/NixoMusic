@@ -4,9 +4,13 @@ Suite de música para **PC/desktop** (Linux, macOS, Windows), construida en **Ru
 y desarrollada mediante [GitHub Spec Kit](https://github.com/github/spec-kit)
 (Spec-Driven Development) con integración para **OpenCode**.
 
-> **Estado**: en fase de especificación. Aún no hay código fuente Rust;
-> este repositorio contiene la constitución, las specs y los contratos de diseño.
-> La implementación comienza tras `/speckit.tasks`.
+> **Estado**: implementando `001-local-catalog-core` (TDD por fases).
+> Completadas **Phase 1 (Setup)** y **Phase 2 (Foundational)**: workspace Rust,
+> `core` (dominio puro + traits), `catalog` (SQLite WAL + migraciones
+> transaccionales propias), `io` (`lofty`, `walkdir`, `toml`) y esqueleto de
+> `app`/`cli`. En curso: **US1 `inspect`**.
+> Nota técnica: se descartó `refinery` por conflicto `links = "sqlite3"` con
+> `rusqlite 0.44.0`; ver `specs/001-local-catalog-core/research.md` R-004.
 
 ## Referencia y alcance
 
@@ -54,4 +58,14 @@ Dentro de OpenCode, los comandos instalados en `.opencode/commands/` permiten:
 ```
 
 **Constitución**: [`.specify/memory/constitution.md`](.specify/memory/constitution.md)
+**Tareas de `001`**: [`specs/001-local-catalog-core/tasks.md`](specs/001-local-catalog-core/tasks.md)
 **Contratos de `001`**: [`specs/001-local-catalog-core/contracts/`](specs/001-local-catalog-core/contracts/)
+**Ramas**: [`docs/BRANCHES.md`](docs/BRANCHES.md)
+
+## Verificación local
+
+```bash
+cargo test -p nixomusic-core -p nixomusic-catalog -p nixomusic-io
+cargo fmt --check
+cargo clippy --all-targets -D warnings
+```

@@ -6,7 +6,7 @@
 
 NixoMusic `001` entrega el MVP vertical de la suite para PC: lectura de tags de
 audio con `lofty` → normalización e identidad estable en `core` → catálogo
-SQLite versionado con `rusqlite` + `refinery` → casos de uso en `app` → CLI
+SQLite versionado con `rusqlite` + migraciones transaccionales → casos de uso en `app` → CLI
 determinista (`--format human|json|jsonl`) y esqueleto TUI (`ratatui`) como
 consumidores de esos mismos casos de uso. Sin red ni modificación de archivos;
 los traits `MetadataProvider`/`AudioProvider` quedan definidos para `002+`,
@@ -15,18 +15,18 @@ ArchiveTune sin portar código Android.
 
 ## Technical Context
 
-**Language/Version**: Rust 1.101.0 (toolchain local), edition 2024, MSRV 1.85
+**Language/Version**: Rust 1.101.0 (toolchain local), edition 2024, MSRV 1.89
 
 **Primary Dependencies**:
 - Metadata/audio: `lofty 0.26.0`
-- Persistencia: `rusqlite 0.44.0` (`bundled`), `refinery 0.10.0`
+- Persistencia: `rusqlite 0.44.0` (`bundled`), runner de migraciones propio
 - CLI/salida/config: `clap 4.6.10`, `serde 1.0.230`, `serde_json 1.0.158`, `toml 1.2.3`, `dirs 7.0.0`
 - TUI/async: `ratatui 0.30.2`, `crossterm 0.29.0`, `tokio 1.55.1`
 - Dominio/util: `unicode-normalization 0.1.26`, `walkdir 3.1.1`, `tracing 0.1.45`, `tracing-subscriber 0.3.24`, `thiserror 2.0.28`, `anyhow 1.0.105`
 - Dev: `tempfile 3.27.0`, `proptest 1.12.0`
 
 **Storage**: SQLite embebida `catalog.db` (WAL, `foreign_keys=ON`, migraciones
-`refinery` embebidas), configuración `config.toml`, arte opcional en
+SQL embebidas con `schema_migrations`), configuración `config.toml`, arte opcional en
 `data_dir/artwork/`. Sin red, sin caché de audio en `001`.
 
 **Testing**: `cargo test --all-targets` (unitarias + proptest + contrato de
@@ -56,7 +56,7 @@ sin sincronización multiusuario, sin reproducción de audio.
 | I. Library-First (Dominio Puro) | PASS | `core` sin IO; `MetadataProvider`/`AudioProvider` en `contracts/domain-traits.md`; `forbid(unsafe_code)`; adaptadores `io` y `catalog` dependen de `core` |
 | II. Dual Interface CLI + TUI | PASS | `--format human\|json\|jsonl` en `contracts/cli.md`; `tui` consume `app`, sin SQL ni `lofty` (`contracts/tui.md`, FR-007) |
 | III. Test-First | PASS | 3 capas de test en R-009; fixtures generados con `lofty`, `proptest`, tests de subproceso CLI |
-| IV. Persistencia Versionada | PASS | `refinery 0.10.0`, WAL, transacciones, `data-model.md`; sin fallback destructivo; índice de descargas separado reservado para `003` |
+| IV. Persistencia Versionada | PASS | runner transaccional con `schema_migrations` + `PRAGMA user_version`, WAL, `data-model.md`; sin fallback destructivo; índice de descargas separado reservado para `003` |
 | V. Seguridad y Cumplimiento | PASS | sin `unsafe` en dominio; sin shell; allowlist de rutas; sin credenciales en `001`; sin marca ArchiveTune; plataforma PC |
 | VI. Proveedores Intercambiables | PASS | traits definidos en `001`, `LocalFileMetadataProvider` única impl; fallo de archivo no corrompe la transacción |
 | VII. Observabilidad | PASS | `tracing` + `-v/-q`, error estructurado `{code, message, path}` en `stderr` |
@@ -89,8 +89,8 @@ Cargo.toml                       # workspace + [workspace.package] (edition 2024
 crates/
 ├── core/                        # entidades, DomainError, normalización, identidad, traits
 │   └── src/{lib.rs, model.rs, normalize.rs, identity.rs, ports.rs}
-├── catalog/                     # adaptador SQLite (rusqlite + refinery)
-│   ├── migrations/              # 0001_init.sql, ...
+├── catalog/                     # adaptador SQLite (rusqlite + migraciones propias)
+│   ├── migrations/              # 0001_init.sql, ... + runner en src/migrations.rs
 │   └── src/{lib.rs, db.rs, repo.rs}
 ├── io/                          # adaptador filesystem + lofty (MetadataProvider local)
 │   └── src/{lib.rs, local_metadata.rs, scanner.rs, config.rs}

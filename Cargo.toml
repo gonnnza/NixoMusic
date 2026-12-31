@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core",
+    "crates/catalog",
+    "crates/io",
+    "crates/app",
+    "crates/cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "GPL-3.0"
+repository = "https://github.com/gonnnza/NixoMusic"
+[workspace.dependencies]
+nixomusic-core = { path = "crates/core" }
+nixomusic-catalog = { path = "crates/catalog" }
+nixomusic-io = { path = "crates/io" }
+nixomusic-app = { path = "crates/app" }
+
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+crossterm = "0.29.0"
+dirs = "7.0.0"
+lofty = "0.26.0"
+proptest = "1.12.0"
+ratatui = "0.30.2"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.158"
+tempfile = "3.27.0"
+thiserror = "2.0.28"
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "sync"] }
+toml = "1.2.3"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+unicode-normalization = "0.1.26"
+uuid = { version = "1.30.1", features = ["v5"] }
+walkdir = "3.1.1"
