@@ -6,11 +6,12 @@
 
 | Spec | Título | Equivalente conceptual en ArchiveTune | Estado |
 |------|--------|--------------------------------------|--------|
-| `001-local-catalog-core` | Catálogo local + CLI + esqueleto TUI | `LocalSongScanner`, `LocalAudioMetadataReader`, `song.db` | Draft |
-| `002-provider-metadata` | Traits de proveedores + metadata online (Innertube opt-in) | `InnerTube`, `LocalMetadataRepository`, `MediaInfoRepository` | Planificada |
-| `003-offline-downloads` | Descargas resumables con tags reales e índice SQLite | `DownloadUtil`, `ExoDownloadService`, `FormatEntity` | Planificada |
+| `001-local-catalog-core` | Catálogo local + CLI + TUI | `LocalSongScanner`, `LocalAudioMetadataReader`, `song.db` | Validación final |
+| [`007-local-playback`](007-local-playback/spec.md) | Reproductor integrado, cola y controles | Reproductor y cola | Borrador; siguiente en orden de entrega |
+| `002-provider-metadata` | Metadatos online mediante MusicBrainz y YouTube Data API | `LocalMetadataRepository`, `MediaInfoRepository` | Planificada |
+| `003-offline-downloads` | Cola offline y descargas reanudables desde fuentes autorizadas | `DownloadUtil`, `ExoDownloadService`, `FormatEntity` | Planificada |
 | `004-external-downloader` | Adaptador seguro a descargador externo (`yt-dlp`, etc.) | `openExternalDownloader` | Planificada |
-| `005-plugin-modules` | Módulos de proveedor (JSON-RPC subproceso / WASM) | Módulos `.arch` | Planificada |
+| `005-plugin-modules` | Módulos de proveedor WASM aislados | Módulos `.arch` | Planificada |
 | `006-tui-complete` | TUI completa (biblioteca, detalles, descargas, ajustes) | UI Jetpack Compose | Planificada |
 
 ## Estado de implementación (2026-12-31)
@@ -33,10 +34,18 @@
 
 - **ADR-001 — Plataforma**: exclusivamente PC/desktop. ArchiveTune es móvil;
   se toman sus conceptos de dominio, no sus APIs Android (`MediaStore`, Media3).
-- **ADR-002 — Puerta de cumplimiento del proveedor Innertube**: opt-in, con
-  sesión del usuario, **sin evasión de protecciones técnicas**; degradación
-  limpia a modo local ante fallos de token/bot-detection. *Asumida ratificada;
-  confirmar antes de redactar `002`.*
+- **ADR-002 — Proveedores online**: MusicBrainz y YouTube Data API, ambos de
+  activación explícita. YouTube Data API aporta metadatos de videos, no una
+  URL de audio ni acceso al catálogo completo de YouTube Music. El catálogo
+  local debe seguir funcionando sin red. No se integra Innertube.
 - **ADR-003 — Licencia y marca**: GPL-3.0; nombre `NixoMusic`; sin uso del
   nombre, logo ni código de ArchiveTune.
-- **ADR-004 — Descomposición**: 6 specs secuenciales, MVP vertical en `001`.
+- **ADR-004 — Descomposición**: se conservan los identificadores `001`–`006`;
+  `007` agrega reproducción local integrada y se entrega después de `001`,
+  antes de los proveedores remotos. No necesita MPD.
+- **ADR-005 — Descargas**: llevar a PC la experiencia de ArchiveTune: cola
+  offline con pausa y reanudación, archivos gestionados por NixoMusic y
+  opción de abrir una herramienta externa configurada. Solo fuentes que
+  permiten descargar; no se eluden protecciones técnicas.
+- **ADR-006 — Plugins**: módulos WASM aislados con capacidades explícitas;
+  sin procesos nativos ni acceso ambiental a archivos, red o secretos.

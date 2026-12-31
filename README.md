@@ -83,6 +83,9 @@ cargo run -- config show
 cargo run --
 ```
 
+Ver la [guía de validación](specs/001-local-catalog-core/quickstart.md) y el
+[contrato CLI](specs/001-local-catalog-core/contracts/cli.md) para más ejemplos.
+
 `audit` revisa el catálogo local. `--fail-on-issues` devuelve código `1`
 si encuentra incidencias. `config init` no sobrescribe archivos existentes.
 

@@ -56,6 +56,7 @@ struct InspectOutput<'a> {
     disc_number: Option<u16>,
     year: Option<u16>,
     duration_secs: u32,
+    size_bytes: u64,
     missing_tags: Vec<&'a str>,
     format: FormatOutput<'a>,
     artwork: Option<String>,
@@ -73,6 +74,7 @@ fn to_output<'a>(path: &Path, metadata: &'a TrackMetadata) -> InspectOutput<'a> 
         disc_number: metadata.disc_number,
         year: metadata.year,
         duration_secs: props.duration_secs,
+        size_bytes: props.content_length,
         missing_tags: metadata.missing_tags.iter().map(|t| t.as_str()).collect(),
         format: FormatOutput {
             mime_type: &props.mime_type,
