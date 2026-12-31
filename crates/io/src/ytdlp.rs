@@ -3,7 +3,12 @@
 //! A diferencia del cliente InnerTube nativo, este módulo no implementa la
 //! API privada ni la evasión de bot-detection: delega la búsqueda en una
 //! instalación de `yt-dlp` del sistema. La descarga la realiza el adaptador
-//! externo de la CLI.
+//! externo de la CLI. El flujo completo es: búsqueda InnerTube → player
+//! (yt-dlp gestiona PO tokens internamente) → streamingData → descarga.
+//!
+//! Los PO tokens generados por el núcleo Blood se adjuntan a las peticiones
+//! player a través del provider `botguard_provider.mjs` (sidecar Node); yt-dlp
+//! los usa internamente al procesar la URL del player.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,6 +18,31 @@ use nixomusic_core::{
     online_metadata::{Candidate, RemoteMetadataProvider},
 };
 use serde_json::Value;
+
+const MUSIC_SEARCH_BASE: &str = "https://music.youtube.com/search?q=";
+
+/// Percent-encoding RFC 3986 de la consulta; los bytes UTF-8 se codifican como
+/// secuencias `%XX`, por lo que los acentos viajan correctamente.
+pub(crate) fn percent_encode_query(query: &str) -> String {
+    let mut encoded = String::with_capacity(query.len());
+    for byte in query.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(byte as char);
+            }
+            b' ' => encoded.push_str("%20"),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+/// URL de búsqueda de YouTube Music (usando la versión actual de yt-dlp que
+/// eliminó el prefijo `ytmsearchN:`). El query se percent-encodea para que
+/// los caracteres especiales y acentos viajan bien.
+pub(crate) fn music_search_url(query: &str) -> String {
+    format!("{MUSIC_SEARCH_BASE}{}", percent_encode_query(query.trim()))
+}
 
 const PROVIDER: &str = "ytmusic";
 
@@ -75,28 +105,42 @@ impl YtDlp {
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
-}
 
-const MUSIC_SEARCH_BASE: &str = "https://music.youtube.com/search?q=";
-
-/// Percent-encoding RFC 3986 de la consulta; los bytes UTF-8 se codifican como
-/// secuencias `%XX`, por lo que los acentos viajan correctamente.
-pub(crate) fn percent_encode_query(query: &str) -> String {
-    let mut encoded = String::with_capacity(query.len());
-    for byte in query.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                encoded.push(byte as char);
-            }
-            b' ' => encoded.push_str("%20"),
-            _ => encoded.push_str(&format!("%{byte:02X}")),
-        }
+    /// Construye el cuerpo JSON que se enviaría al endpoint `player` de YouTube Music,
+    /// incluyendo los PO tokens de video y sesión si están disponibles.
+    ///
+    /// Este método es útil para depuración o para pasarle al sidecar Node que ejecuta
+    /// BotGuard. En un flujo real, yt-dlp procesaría este cuerpo (o la URL resultante)
+    /// usando su lógica interna de firma y verificación de BotGuard.
+    pub fn build_player_body(
+        video_id: &str,
+        video_po_token: Option<&str>,
+        session_po_token: Option<&str>,
+    ) -> String {
+        let po = video_po_token
+            .map(|t| serde_json::json!({ "poToken": t }).to_string())
+            .unwrap_or_else(|| serde_json::json!(null).to_string());
+        let sp = session_po_token
+            .map(|t| serde_json::json!({ "sessionPoToken": t }).to_string())
+            .unwrap_or_else(|| serde_json::json!(null).to_string());
+        serde_json::to_string(&serde_json::json!({
+            "videoId": video_id,
+            "context": {
+                "client": {
+                    "clientName": "WEB_REMIX",
+                    "clientVersion": "1.20250310.01.00",
+                    "hl": "es",
+                    "gl": "US",
+                    "platform": "DESKTOP",
+                    "userAgent": "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"
+                }
+            },
+            "continuationKey": null,
+            "autoplay": false,
+            "poToken": po,
+            "sessionPoToken": sp
+        })).unwrap()
     }
-    encoded
-}
-
-fn music_search_url(query: &str) -> String {
-    format!("{MUSIC_SEARCH_BASE}{}", percent_encode_query(query.trim()))
 }
 
 impl RemoteMetadataProvider for YtDlp {
@@ -188,7 +232,6 @@ pub fn audio_args(executable: &Path) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     #[cfg(unix)]
