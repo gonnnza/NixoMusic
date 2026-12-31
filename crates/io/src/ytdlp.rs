@@ -37,15 +37,21 @@ impl YtDlp {
     }
 
     fn run_search(&self, query: &str, limit: u8) -> Result<String, DomainError> {
-        let target = format!("ytmsearch{limit}:{query}");
+        // Las versiones actuales de yt-dlp eliminaron el prefijo `ytmsearchN:`;
+        // la búsqueda de YouTube Music se expresa como URL /search?q=... y el
+        // extractor `youtube:music:search_url` la resuelve. Sin `--flat-playlist`
+        // las entradas incluyen artista/álbum/duración.
+        let url = music_search_url(query);
+        let playlist_end = limit.to_string();
         let output = Command::new(&self.executable)
             .args([
                 "--dump-json",
-                "--flat-playlist",
                 "--ignore-errors",
                 "--no-warnings",
                 "--no-progress",
-                &target,
+                "--playlist-end",
+                &playlist_end,
+                &url,
             ])
             .output()
             .map_err(|error| {
@@ -69,6 +75,28 @@ impl YtDlp {
         }
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
+}
+
+const MUSIC_SEARCH_BASE: &str = "https://music.youtube.com/search?q=";
+
+/// Percent-encoding RFC 3986 de la consulta; los bytes UTF-8 se codifican como
+/// secuencias `%XX`, por lo que los acentos viajan correctamente.
+pub(crate) fn percent_encode_query(query: &str) -> String {
+    let mut encoded = String::with_capacity(query.len());
+    for byte in query.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(byte as char);
+            }
+            b' ' => encoded.push_str("%20"),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
+fn music_search_url(query: &str) -> String {
+    format!("{MUSIC_SEARCH_BASE}{}", percent_encode_query(query.trim()))
 }
 
 impl RemoteMetadataProvider for YtDlp {
@@ -173,7 +201,7 @@ mod tests {
             r#"#!/bin/sh
 for a in "$@"; do
   case "$a" in
-    ytmsearch*)
+    *music.youtube.com/search*)
       printf '%s\n' '{"id":"abc","title":"Cancion Demo","artist":"Artista","album":"Album","duration":225}'
       printf '%s\n' '{"id":"def","title":"Segunda","uploader":"Canal","duration":61}'
       exit 0;;
@@ -205,5 +233,13 @@ exit 1
     fn ytdlp_gets_audio_extraction_flags() {
         assert!(audio_args(Path::new("/usr/bin/yt-dlp")).contains(&"-x"));
         assert!(audio_args(Path::new("/opt/receiver")).is_empty());
+    }
+
+    #[test]
+    fn music_search_url_percent_encodes_query() {
+        let url = music_search_url("Daft Punk");
+        assert_eq!(url, "https://music.youtube.com/search?q=Daft%20Punk");
+        let accented = music_search_url("Café");
+        assert!(accented.starts_with("https://music.youtube.com/search?q=Caf%C3%A9"));
     }
 }
