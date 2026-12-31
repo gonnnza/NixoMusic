@@ -1,0 +1,16 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Local / machine-specific config and secrets
+.env
+.env.*
+*.local.toml
+*.local.yml
+.opencode/plugin/
+.opencode/*.local.md
+.opencode/command/
+
+# Spec Kit local state (also covered by .specify/.gitignore)
+.specify/workflows/runs/
