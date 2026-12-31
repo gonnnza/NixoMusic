@@ -13,6 +13,7 @@ pub enum OutputFormat {
 pub enum RemoteProvider {
     Musicbrainz,
     Youtube,
+    Ytmusic,
 }
 
 #[derive(Debug, Parser)]

@@ -11,6 +11,7 @@ use nixomusic_io::{
     downloads::{
         Url, already_published, publish, transfer, validate_name, validate_source, write_tags,
     },
+    ytdlp::{audio_args, validate_external_url},
 };
 
 use crate::{
@@ -188,7 +189,9 @@ fn resume_locked(
 }
 
 fn run_external(config: &Config, directory: &Path, raw: &str) -> Result<bool, DomainError> {
-    let url = validate_source(raw)?;
+    // El descargador externo (p. ej. yt-dlp) recibe páginas con query; la
+    // validación estricta de URL directa aplica solo a la descarga interna.
+    let url = validate_external_url(raw)?;
     let executable = config
         .external_downloader
         .as_deref()
@@ -210,14 +213,17 @@ fn run_external(config: &Config, directory: &Path, raw: &str) -> Result<bool, Do
         ));
     }
     fs::create_dir_all(directory).map_err(storage)?;
-    Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         .current_dir(directory)
         .env_remove("NIXOMUSIC_YOUTUBE_API_KEY")
+        .args(audio_args(executable))
         .arg("--")
-        .arg(url.as_str())
+        .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    command
         .status()
         .map(|status| status.success())
         .map_err(storage)

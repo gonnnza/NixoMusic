@@ -11,6 +11,8 @@ pub mod playback;
 #[cfg(feature = "plugins")]
 pub mod plugins;
 pub mod scanner;
+#[cfg(feature = "ytdlp")]
+pub mod ytdlp;
 
 pub use config::Config;
 pub use local_metadata::LocalFileMetadataProvider;
