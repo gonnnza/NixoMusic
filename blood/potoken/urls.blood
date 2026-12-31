@@ -1,0 +1,160 @@
+// Helpers puros de URL/rango para la verificación GVS. Sin IO ni dependencias.
+namespace potoken
+
+/// Localiza la primera aparición de `needle` (las búsquedas son de subcadenas
+/// ASCII: `?`, `&`, `=`, `#`).
+fn index_of(s: str, needle: str) -> Option<u64> {
+    match try s.find(needle) {
+        .Ok(i) => .Some(i),
+        .Err(_) => .None
+    }
+}
+
+/// ¿Existe `key` con valor no vacío en el query string?
+pub fn has_nonempty_query_param(url: str, key: str) -> bool {
+    let q_start = match index_of(url, "?") {
+        .Some(i) => i + 1,
+        .None => return false
+    }
+    let q_end = match index_of(url, "#") {
+        .Some(h) if h > q_start => h,
+        _ => url.len()
+    }
+    let query = url[q_start..q_end].clone()
+    for pair in query.split("&") {
+        if !pair.is_empty() {
+            let eq = index_of(pair, "=")
+            let key_end = match eq {
+                .Some(i) => i,
+                .None => pair.len()
+            }
+            if pair[0..key_end] == key {
+                let val_start = match eq {
+                    .Some(i) => i + 1,
+                    .None => pair.len()
+                }
+                if pair[val_start..pair.len()].len() > 0 {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+/// ¿La URL ya tiene un parámetro `pot` no vacío?
+pub fn has_pot_param(url: str) -> bool {
+    has_nonempty_query_param(url, "pot")
+}
+
+/// ¿El stream está marcado como SABR (`sabr=1`)? Estos streams no se verifican.
+pub fn is_sabr_url(url: str) -> bool {
+    query_param_equals(url, "sabr", "1")
+}
+
+fn query_param_equals(url: str, key: str, expected: str) -> bool {
+    let q_start = match index_of(url, "?") {
+        .Some(i) => i + 1,
+        .None => return false
+    }
+    let q_end = match index_of(url, "#") {
+        .Some(h) if h > q_start => h,
+        _ => url.len()
+    }
+    let query = url[q_start..q_end].clone()
+    for pair in query.split("&") {
+        let eq = index_of(pair, "=")
+        let key_end = match eq {
+            .Some(i) => i,
+            .None => pair.len()
+        }
+        if pair[0..key_end] == key {
+            let val_start = match eq {
+                .Some(i) => i + 1,
+                .None => pair.len()
+            }
+            if pair[val_start..pair.len()] == expected {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Devuelve una URL con `key=value` añadido o reemplazado, conservando el resto
+/// de parámetros y el fragmento. Pensado para `pot=<token>`: los PO tokens son
+/// base64url (alfabeto `A-Z a-z 0-9 - _ =`) y por tanto seguros en query.
+pub fn set_query_param(url: str, key: str, value: str) -> str {
+    let hash_i = index_of(url, "#")
+    let main_end = match hash_i {
+        .Some(i) => i,
+        .None => url.len()
+    }
+    let main = url[0..main_end]
+    let fragment = match hash_i {
+        .Some(i) => url[i..url.len()],
+        .None => ""
+    }
+
+    let q_i = index_of(main, "?")
+    let path = match q_i {
+        .Some(i) => main[0..i],
+        .None => main
+    }
+    let old_query_view = match q_i {
+        .Some(i) => main[(i + 1)..main.len()],
+        .None => ""
+    }
+    let old_query = old_query_view.clone()
+
+    let out = path.clone()
+    out.push("?")
+    let first = true
+    for pair in old_query.split("&") {
+        if !pair.is_empty() {
+            let eq = index_of(pair, "=")
+            let key_end = match eq {
+                .Some(i) => i,
+                .None => pair.len()
+            }
+            if pair[0..key_end] != key {
+                if !first {
+                    out.push("&")
+                }
+                out.push(pair)
+                first = false
+            }
+        }
+    }
+    if !first {
+        out.push("&")
+    }
+    out.push(key)
+    out.push("=")
+    out.push(value)
+    out.push(fragment)
+    out
+}
+
+/// Cabecera HTTP `Range` para sondear un único byte.
+pub fn single_byte_range_header(first_byte: u64) -> str {
+    "bytes=$first_byte-$first_byte"
+}
+
+/// Etiqueta de binding para logs/contrato de reproducción:
+/// `video`, `session`, `unverified` (hay pot pero no se verificó) o `missing`.
+pub fn binding_label(binding: Option<GvsPoTokenBinding>, url_has_pot: bool) -> str {
+    match binding {
+        .Some(b) => match b {
+            .Video => "video",
+            .Session => "session"
+        },
+        .None => {
+            if url_has_pot {
+                "unverified"
+            } else {
+                "missing"
+            }
+        }
+    }
+}

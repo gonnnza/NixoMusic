@@ -1,0 +1,177 @@
+// Verificador GVS de PO tokens.
+//
+// Réplica de la política de GvsPoTokenVerifier.kt:
+//  - prueba primero el token ligado al video y después el de sesión;
+//  - 2xx acepta y recuerda (generación, binding);
+//  - 403 prueba el siguiente binding y, si todos fallan, descarta el minter;
+//  - cualquier otro estado (o ausencia de respuesta) devuelve el stream actual
+//    en vez de bloquear la reproducción (decisión deliberada de resiliencia);
+//  - los streams de <= 1 MB se aceptan sin sondear;
+//  - tras `max_attempts` generadores, lanza HttpForbidden(403).
+namespace potoken
+
+/// Umbral por debajo del cual no se hace la comprobación de rango completa.
+pub const UNCHECKED_PREFIX_BYTES: u64 = 1_000_000
+pub const HTTP_FORBIDDEN: u16 = 403
+pub const HTTP_OK_MIN: u16 = 200
+pub const HTTP_OK_MAX: u16 = 299
+
+/// Puerto de efectos que el verificador necesita del exterior.
+///
+/// La implementación real combina el minteo BotGuard, la rotación de minters y
+/// el sondeo HTTP por rango. En tests se sustituye por un gateway scripted.
+pub trait GvsGateway {
+    /// Mintea el par de tokens actual (puede fallar si el motor no está listo).
+    fn mint(mut g: Self) -> MintedGvsPoTokens fails { PoTokenError }
+    /// Solicita un rango mínimo; `None` representa un error de red/IO (el
+    /// adaptador captura la excepción, igual que `probeStreamStatus` en Kotlin).
+    fn probe(mut g: Self, url: str, first_byte: u64) -> Option<u16>
+    /// Pide descartar el minter rechazado y preparar una generación nueva.
+    fn replace_rejected(mut g: Self, rejected_generation: u64)
+}
+
+/// Estado del verificador: recuerda el último `(generación, binding)` aceptado.
+@derive(Copy)
+pub struct GvsPoTokenVerifier {
+    pub max_minter_attempts: u64
+    accepted_generation: Option<u64>
+    accepted_binding: Option<GvsPoTokenBinding>
+}
+
+pub fn GvsPoTokenVerifier.new(max_minter_attempts: u64) -> GvsPoTokenVerifier {
+    GvsPoTokenVerifier {
+        max_minter_attempts,
+        accepted_generation: .None,
+        accepted_binding: .None
+    }
+}
+
+/// Byte a sondear: el último byte para streams grandes; un byte dentro del
+/// prefijo para el resto (en la práctica los pequeños se aceptan sin sondear).
+pub fn probe_byte(content_length: u64) -> u64 {
+    if content_length > UNCHECKED_PREFIX_BYTES {
+        content_length - 1
+    } else {
+        UNCHECKED_PREFIX_BYTES
+    }
+}
+
+struct TokenCandidate {
+    binding: GvsPoTokenBinding
+    token: str
+}
+
+fn token_candidates(tokens: MintedGvsPoTokens) -> Vec<TokenCandidate> {
+    let video = tokens.video_token.clone()
+    let session = tokens.session_token.clone()
+    let out = Vec.new<TokenCandidate>()
+    out.push(TokenCandidate { binding: .Video, token: video })
+    match session {
+        .Some(s) => out.push(TokenCandidate { binding: .Session, token: s }),
+        .None => {}
+    }
+    out
+}
+
+fn accepted_is(v: GvsPoTokenVerifier, generation: u64, binding: GvsPoTokenBinding) -> bool {
+    let gen_ok = match v.accepted_generation {
+        .Some(g) => g == generation,
+        .None => false
+    }
+    let bind_ok = match v.accepted_binding {
+        .Some(b) => b == binding,
+        .None => false
+    }
+    gen_ok && bind_ok
+}
+
+fn verified_with(
+    stream_url: str,
+    candidate: TokenCandidate,
+    generation: u64
+) -> VerifiedGvsStream {
+    VerifiedGvsStream {
+        url: set_query_param(stream_url, "pot", candidate.token),
+        binding: candidate.binding,
+        minter_generation: generation
+    }
+}
+
+/// Ejecuta el flujo de verificación. Lanza `HttpForbidden` si se agotan los
+/// generadores; propaga errores de minteo como `PoTokenError`.
+pub fn verify_gvs<G: GvsGateway>(
+    mut verifier: GvsPoTokenVerifier,
+    stream_url: str,
+    content_length: u64,
+    mut gateway: G
+) -> VerifiedGvsStream fails { PoTokenError } {
+    let byte = probe_byte(content_length)
+
+    for _ in 0..verifier.max_minter_attempts {
+        let tokens = gateway.mint()?
+        let generation = tokens.minter_generation
+        let candidates = token_candidates(tokens)
+
+        // 1) Reutilización: si esta generación ya tiene binding aceptado, no se sondea.
+        let same_generation = match verifier.accepted_generation {
+            .Some(g) => g == generation,
+            .None => false
+        }
+        if same_generation {
+            for candidate in candidates {
+                if accepted_is(verifier, generation, candidate.binding) {
+                    return verified_with(stream_url, candidate, generation)
+                }
+            }
+        }
+
+        // 2) Streams pequeños: aceptar el primer candidato sin comprobación de red.
+        if content_length >= 1 && content_length <= UNCHECKED_PREFIX_BYTES {
+            let first = match candidates.get_cloned(0) {
+                .Some(c) => c,
+                .None => fail .MinterNotInitialized
+            }
+            return verified_with(stream_url, first, generation)
+        }
+
+        // 3) Probar video y después sesión.
+        for candidate in candidates {
+            let binding = candidate.binding
+            let url = set_query_param(stream_url, "pot", candidate.token)
+            let status = gateway.probe(url, byte)
+            match status {
+                .Some(code) if code >= HTTP_OK_MIN && code <= HTTP_OK_MAX => {
+                    verifier.accepted_generation = .Some(generation)
+                    verifier.accepted_binding = .Some(binding)
+                    return VerifiedGvsStream { url, binding, minter_generation: generation }
+                }
+                .Some(HTTP_FORBIDDEN) => {
+                    // probar el siguiente binding o rotar de minter
+                }
+                _ => {
+                    // Cualquier otro código o falta de respuesta es inconcluso:
+                    // no se bloquea la reproducción (comportamiento de referencia).
+                    return VerifiedGvsStream { url, binding, minter_generation: generation }
+                }
+            }
+        }
+
+        // 4) Todos los bindings dieron 403: descartar el minter y reintentar.
+        gateway.replace_rejected(generation)
+    }
+
+    fail .HttpForbidden { attempts: verifier.max_minter_attempts }
+}
+
+/// Reporta que un token aceptado fue rechazado durante la reproducción.
+/// Invalida el recuerdo solo si coincide la generación y el binding.
+pub fn report_rejected(
+    mut verifier: GvsPoTokenVerifier,
+    generation: u64,
+    binding: GvsPoTokenBinding
+) {
+    if accepted_is(verifier, generation, binding) {
+        verifier.accepted_generation = .None
+        verifier.accepted_binding = .None
+    }
+}

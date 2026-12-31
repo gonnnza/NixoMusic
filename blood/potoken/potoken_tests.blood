@@ -1,0 +1,438 @@
+// Tests unitarios del núcleo PO Token. Se ejecutan con:
+//   blood test --engine vm
+// (el motor VM permite correr la lógica pura sin Clang; los adaptadores nativos
+//  y el WebView se prueban por separado).
+namespace potoken
+
+// ---------- Doble scripted del puerto GvsGateway ----------
+
+struct ScriptedGateway {
+    generation: u64
+    probes: Vec<Option<u16>>
+    probe_index: u64
+    replaced: Vec<u64>
+    probe_calls: u64
+}
+
+fn ScriptedGateway.new(probes: Vec<Option<u16>>) -> ScriptedGateway {
+    ScriptedGateway {
+        generation: 1,
+        probes: probes.clone(),
+        probe_index: 0,
+        replaced: Vec.new<u64>(),
+        probe_calls: 0
+    }
+}
+
+impl GvsGateway for ScriptedGateway {
+    fn mint(mut g: ScriptedGateway) -> MintedGvsPoTokens fails { PoTokenError } {
+        MintedGvsPoTokens {
+            video_token: "video-token-1234567890",
+            session_token: .Some("session-token-1234567890"),
+            minter_generation: g.generation
+        }
+    }
+    fn probe(mut g: ScriptedGateway, _url: str, _first_byte: u64) -> Option<u16> {
+        g.probe_calls += 1
+        let status = match g.probes.get_cloned(g.probe_index) {
+            .Some(s) => s,
+            .None => .None
+        }
+        g.probe_index += 1
+        status
+    }
+    fn replace_rejected(mut g: ScriptedGateway, rejected_generation: u64) {
+        g.replaced.push(rejected_generation)
+        g.generation += 1
+    }
+}
+
+fn ok_probes(codes: Vec<u16>) -> Vec<Option<u16>> {
+    let out = Vec.new<Option<u16>>()
+    for code in codes {
+        out.push(.Some(code))
+    }
+    out
+}
+
+// ---------- Verificador: los seis escenarios del encargo ----------
+
+test "po: acepta token de video en el primer intento" {
+    let verifier = GvsPoTokenVerifier.new(3)
+    let gateway = ScriptedGateway.new(ok_probes([200u16]))
+    let out = verify_gvs(mut verifier, "https://x/videoplayback?x=1", 5_000_000, mut gateway)?
+    assert out.binding == .Video
+    assert out.minter_generation == 1
+    assert out.url.contains("pot=video-token")
+    assert gateway.probe_calls == 1
+}
+
+test "po: acepta token de sesion cuando el video recibe 403" {
+    let verifier = GvsPoTokenVerifier.new(3)
+    let gateway = ScriptedGateway.new(ok_probes([403u16, 200u16]))
+    let out = verify_gvs(mut verifier, "https://x/videoplayback", 5_000_000, mut gateway)?
+    assert out.binding == .Session
+    assert out.url.contains("pot=session-token")
+}
+
+test "po: reintenta con un generador nuevo tras 403" {
+    let verifier = GvsPoTokenVerifier.new(3)
+    let gateway = ScriptedGateway.new(ok_probes([403u16, 403u16, 200u16]))
+    let out = verify_gvs(mut verifier, "https://x/v", 5_000_000, mut gateway)?
+    assert out.binding == .Video
+    assert out.minter_generation == 2
+    assert gateway.replaced.len() == 1
+    assert gateway.replaced.get_cloned(0) == .Some(1)
+}
+
+test "po: reutiliza el binding aceptado sin sondear de nuevo" {
+    let verifier = GvsPoTokenVerifier.new(3)
+    let gateway = ScriptedGateway.new(ok_probes([200u16]))
+    let first = verify_gvs(mut verifier, "https://x/v", 5_000_000, mut gateway)?
+    assert first.binding == .Video
+    let probes_before = gateway.probe_calls
+    let second = verify_gvs(mut verifier, "https://x/v", 5_000_000, mut gateway)?
+    assert second.binding == .Video
+    assert second.minter_generation == 1
+    assert gateway.probe_calls == probes_before
+}
+
+test "po: falla tras agotar los tres generadores con 403" {
+    let verifier = GvsPoTokenVerifier.new(3)
+    let gateway = ScriptedGateway.new(ok_probes([
+        403u16, 403u16, 403u16, 403u16, 403u16, 403u16
+    ]))
+    let result = try verify_gvs(mut verifier, "https://x/v", 5_000_000, mut gateway)
+    match result {
+        .Err(error) => {
+            assert error.http_status() == 403
+            assert error.code() == "PO_TOKEN_HTTP_403"
+            match error {
+                .HttpForbidden { attempts } => assert attempts == 3,
+                _ => assert false
+            }
+        }
+        _ => assert false
+    }
+}
+
+test "po: los streams pequenos se aceptan sin comprobacion de rango" {
+    let verifier = GvsPoTokenVerifier.new(3)
+    let gateway = ScriptedGateway.new(Vec.new<Option<u16>>())
+    let out = verify_gvs(mut verifier, "https://x/v", 500_000, mut gateway)?
+    assert out.binding == .Video
+    assert gateway.probe_calls == 0
+}
+
+test "po: reportar rechazo invalida el binding aceptado" {
+    let verifier = GvsPoTokenVerifier.new(3)
+    let gateway = ScriptedGateway.new(ok_probes([200u16]))
+    let _out = verify_gvs(mut verifier, "https://x/v", 5_000_000, mut gateway)?
+    report_rejected(mut verifier, 1, .Video)
+    assert verifier.accepted_generation == .None
+    assert verifier.accepted_binding == .None
+}
+
+test "po: el byte de prueba es el ultimo en streams grandes" {
+    assert probe_byte(5_000_000) == 4_999_999
+    assert probe_byte(100) == UNCHECKED_PREFIX_BYTES
+}
+
+test "po: un estado distinto de 2xx/403 acepta el stream actual" {
+    let verifier = GvsPoTokenVerifier.new(3)
+    let gateway = ScriptedGateway.new(ok_probes([500u16]))
+    let out = verify_gvs(mut verifier, "https://x/v", 5_000_000, mut gateway)?
+    assert out.binding == .Video
+    assert gateway.replaced.len() == 0
+}
+
+// ---------- URLs y etiquetas ----------
+
+test "url: anade pot cuando no existe" {
+    let u = set_query_param("https://x/v", "pot", "abc")
+    assert u == "https://x/v?pot=abc"
+}
+
+test "url: conserva parametros y reemplaza pot existente" {
+    let u = set_query_param("https://x/v?pot=old&a=2", "pot", "new")
+    assert u.contains("a=2")
+    assert u.contains("pot=new")
+    assert !u.contains("pot=old")
+}
+
+test "url: detecta pot y sabr" {
+    assert has_pot_param("https://x/v?pot=abc")
+    assert !has_pot_param("https://x/v?x=1")
+    assert is_sabr_url("https://x/v?sabr=1&pot=abc")
+    assert !is_sabr_url("https://x/v?sabr=0")
+    assert single_byte_range_header(42) == "bytes=42-42"
+}
+
+test "url: etiqueta de binding video/session/missing/unverified" {
+    assert binding_label(.Some(.Video), true) == "video"
+    assert binding_label(.Some(.Session), true) == "session"
+    assert binding_label(.None, true) == "unverified"
+    assert binding_label(.None, false) == "missing"
+}
+
+// ---------- Generador / minter ----------
+
+@derive(Copy)
+struct FakeRuntime {
+    bootstraps: u64
+    mints: u64
+    closes: u64
+    fail_bootstrap: bool
+}
+
+fn FakeRuntime.new() -> FakeRuntime {
+    FakeRuntime { bootstraps: 0, mints: 0, closes: 0, fail_bootstrap: false }
+}
+
+// Los PO tokens reales miden ~110-128 bytes en alfabeto base64url.
+fn shaped_token(seed: str) -> str {
+    let out = seed.clone()
+    let chunk = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+    while out.len() < 120 {
+        out.push(chunk)
+    }
+    out
+}
+
+impl BotGuardRuntime for FakeRuntime {
+    fn bootstrap(mut rt: FakeRuntime, _session_id: str) -> str fails { PoTokenError } {
+        rt.bootstraps += 1
+        if rt.fail_bootstrap {
+            fail .BotGuardUnavailable
+        }
+        shaped_token("session-minter-")
+    }
+    fn mint_identifier(mut rt: FakeRuntime, _identifier: str) -> str fails { PoTokenError } {
+        rt.mints += 1
+        shaped_token("video-minter-")
+    }
+    fn close(mut rt: FakeRuntime) {
+        rt.closes += 1
+    }
+}
+
+test "gen: exige inicializacion" {
+    let gen = BotGuardTokenGenerator.new()
+    let rt = FakeRuntime.new()
+    let result = try mint_required(mut gen, mut rt, "vid", "sess")
+    match result {
+        .Err(.MinterNotInitialized) => assert true,
+        _ => assert false
+    }
+}
+
+test "gen: arranque en frio crea generacion 1 y cachea" {
+    let gen = BotGuardTokenGenerator.new()
+    gen.initialize()
+    let rt = FakeRuntime.new()
+    let out = mint_required(mut gen, mut rt, "video1", "session1")?
+    assert out.minter_generation == 1
+    assert out.player_token.contains("video-minter")
+    assert out.session_token.contains("session-minter")
+    assert rt.bootstraps == 1
+    assert rt.mints == 1
+    assert gen.current_generation() == 1
+}
+
+test "gen: la segunda llamada al mismo video usa la cache" {
+    let gen = BotGuardTokenGenerator.new()
+    gen.initialize()
+    let rt = FakeRuntime.new()
+    let _first = mint_required(mut gen, mut rt, "video1", "session1")?
+    let second = mint_required(mut gen, mut rt, "video1", "session1")?
+    assert second.minter_generation == 1
+    assert rt.bootstraps == 1
+    assert rt.mints == 1
+}
+
+test "gen: prewarm de arranque crea el minter en frio y es reutilizable" {
+    let gen = BotGuardTokenGenerator.new()
+    gen.initialize()
+    let rt = FakeRuntime.new()
+    assert prewarm(mut gen, mut rt, "session1")
+    assert rt.bootstraps == 1
+    assert gen.current_generation() == 1
+    assert gen.is_ready_for("session1")
+    assert prewarm(mut gen, mut rt, "session1")
+    assert rt.bootstraps == 1
+}
+
+test "gen: prewarm sin inicializar o con sesion vacia es no-op" {
+    let gen = BotGuardTokenGenerator.new()
+    let rt = FakeRuntime.new()
+    assert !prewarm(mut gen, mut rt, "session1")
+    assert rt.bootstraps == 0
+    let gen2 = BotGuardTokenGenerator.new()
+    gen2.initialize()
+    assert !prewarm(mut gen2, mut rt, "")
+}
+
+test "gen: la cache de videos respeta el limite y expulsa el antiguo" {
+    let gen = BotGuardTokenGenerator.with_cache_capacity(2)
+    gen.cache_player_token("v1", "token-1")
+    gen.cache_player_token("v2", "token-2")
+    gen.cache_player_token("v3", "token-3")
+    assert gen.cached_player_token("v1") == .None
+    assert gen.cached_player_token("v2").is_some()
+    assert gen.cached_player_token("v3").is_some()
+}
+
+test "gen: descartar la generacion actual fuerza un minter nuevo" {
+    let gen = BotGuardTokenGenerator.new()
+    gen.initialize()
+    let rt = FakeRuntime.new()
+    let _first = mint_required(mut gen, mut rt, "video1", "session1")?
+    assert gen.discard_minter(1)
+    let second = mint_required(mut gen, mut rt, "video1", "session1")?
+    assert second.minter_generation == 2
+    assert rt.bootstraps == 2
+}
+
+test "gen: descartar una generacion vieja no hace nada" {
+    let gen = BotGuardTokenGenerator.new()
+    gen.initialize()
+    let rt = FakeRuntime.new()
+    let _first = mint_required(mut gen, mut rt, "video1", "session1")?
+    assert !gen.discard_minter(99)
+    assert gen.current_generation() == 1
+}
+
+test "gen: invalidar todo limpia motor y cache" {
+    let gen = BotGuardTokenGenerator.new()
+    gen.initialize()
+    let rt = FakeRuntime.new()
+    let _first = mint_required(mut gen, mut rt, "video1", "session1")?
+    gen.invalidate_all()
+    assert !gen.is_ready_for("session1")
+    let again = mint_required(mut gen, mut rt, "video1", "session1")?
+    assert again.minter_generation == 2
+}
+
+test "gen: segundo plano libera el motor" {
+    let gen = BotGuardTokenGenerator.new()
+    gen.initialize()
+    let rt = FakeRuntime.new()
+    let _first = mint_required(mut gen, mut rt, "video1", "session1")?
+    gen.on_backgrounded()
+    assert !gen.is_ready_for("session1")
+}
+
+test "gen: valida la forma de los tokens" {
+    assert valid_token_shape("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_=")
+    assert !valid_token_shape("corto")
+    assert !valid_token_shape("token con espacios no validos xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+}
+
+// ---------- Sesion / cookies ----------
+
+test "sesion: binding de login usa dataSyncId normalizado" {
+    let session = PlaybackSession {
+        has_login_cookie: true,
+        cookie_header: "SAPISID=a; __Secure-1PSID=b; LOGIN_INFO=c",
+        visitor_data: .None,
+        data_sync_id: .Some("datasync-123")
+    }
+    assert content_binding(session) == .Some("datasync-123||")
+}
+
+test "sesion: dataSyncId con separador no se duplica" {
+    let session = PlaybackSession {
+        has_login_cookie: true,
+        cookie_header: "SAPISID=a; SID=b; LOGIN_INFO=c",
+        visitor_data: .None,
+        data_sync_id: .Some("abc||def")
+    }
+    assert content_binding(session) == .Some("abc||def")
+}
+
+test "sesion: anonimo usa visitorData" {
+    let session = PlaybackSession {
+        has_login_cookie: false,
+        cookie_header: "",
+        visitor_data: .Some("visitor-xyz"),
+        data_sync_id: .None
+    }
+    assert content_binding(session) == .Some("visitor-xyz")
+}
+
+test "sesion: cookies de login incompletas se rechazan" {
+    let session = PlaybackSession {
+        has_login_cookie: true,
+        cookie_header: "SID=solo",
+        visitor_data: .None,
+        data_sync_id: .Some("d")
+    }
+    let result = try require_content_binding(session)
+    match result {
+        .Err(.IncompleteSessionCookies) => assert true,
+        _ => assert false
+    }
+}
+
+test "sesion: anonimo sin visitor falla" {
+    let session = PlaybackSession {
+        has_login_cookie: false,
+        cookie_header: "",
+        visitor_data: .None,
+        data_sync_id: .None
+    }
+    let result = try require_content_binding(session)
+    match result {
+        .Err(.MissingSessionBinding) => assert true,
+        _ => assert false
+    }
+}
+
+// ---------- Politica de reproduccion ----------
+
+test "playback: detecta mensajes de bot" {
+    assert is_bot_detection_message("unusual traffic detected")
+    assert is_bot_detection_message("Please verify you are a human")
+    assert !is_bot_detection_message("everything is fine")
+}
+
+priv fn failure_signals(
+    po_token: bool,
+    login: bool,
+    status: u16,
+    message: str
+) -> YoutubeFailureSignals {
+    YoutubeFailureSignals {
+        po_token_failure: po_token,
+        login_required: login,
+        http_status: status,
+        message: message.clone()
+    }
+}
+
+test "playback: clasifica fallos PO_TOKEN y bot" {
+    assert classify_youtube_failure(failure_signals(true, false, 0, "")) == .BotDetection
+    assert classify_youtube_failure(failure_signals(false, true, 0, "unusual traffic")) == .BotDetection
+    assert classify_youtube_failure(failure_signals(false, true, 0, "login needed")) == .LoginRequired
+    assert classify_youtube_failure(failure_signals(false, false, 403, "")) == .BotDetection
+    assert classify_youtube_failure(failure_signals(false, false, 404, "")) == .BadStream
+    assert classify_youtube_failure(failure_signals(false, false, 200, "")) == .Other
+}
+
+test "playback: compuerta de verificacion segun pot y sabr" {
+    assert verification_gate("https://x/v?pot=tok", false)
+    assert !verification_gate("https://x/v?pot=tok&sabr=1", false)
+    assert !verification_gate("https://x/v?x=1", false)
+    assert !verification_gate("https://x/v?pot=tok", true)
+}
+
+test "playback: etiqueta final segun verificacion" {
+    let verified = VerifiedGvsStream {
+        url: "https://x/v?pot=t",
+        binding: .Session,
+        minter_generation: 1
+    }
+    assert final_binding_label(.Some(verified), "https://x/v?pot=t") == "session"
+    assert final_binding_label(.None, "https://x/v?pot=t") == "unverified"
+    assert final_binding_label(.None, "https://x/v") == "missing"
+}
