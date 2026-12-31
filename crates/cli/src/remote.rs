@@ -6,6 +6,7 @@ use nixomusic_core::{
 };
 use nixomusic_io::{
     Config,
+    innertube::Innertube,
     online_metadata::{MusicBrainz, YouTube},
     ytdlp::YtDlp,
 };
@@ -60,6 +61,7 @@ pub(crate) fn dispatch(cli: &Cli, action: &MetadataAction) -> Result<i32, Domain
         RemoteProvider::Musicbrainz => Box::new(MusicBrainz::new()?),
         RemoteProvider::Youtube => Box::new(YouTube::from_env()?),
         RemoteProvider::Ytmusic => Box::new(YtDlp::default()),
+        RemoteProvider::Innertube => Box::new(Innertube::new()?),
     };
     let candidates = provider.search(query, limit)?;
     let result = if let Some(track) = track {

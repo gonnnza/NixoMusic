@@ -14,6 +14,7 @@ pub enum RemoteProvider {
     Musicbrainz,
     Youtube,
     Ytmusic,
+    Innertube,
 }
 
 #[derive(Debug, Parser)]
@@ -31,7 +32,7 @@ pub struct Cli {
     #[arg(short, long, global = true, conflicts_with = "quiet")]
     pub verbose: bool,
 
-    #[arg(short, long, global = true)]
+    #[arg(long, global = true)]
     pub quiet: bool,
 
     #[command(subcommand)]
@@ -74,8 +75,6 @@ pub enum Commands {
         missing: Option<String>,
         #[arg(long)]
         limit: Option<usize>,
-        #[arg(long)]
-        offset: Option<usize>,
         #[arg(long, default_value = "title")]
         sort: String,
     },
