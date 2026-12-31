@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use nixomusic_core::DomainError;
@@ -46,9 +47,6 @@ impl Config {
 
     /// Escribe la configuración de ejemplo; devuelve `false` si ya existía.
     pub fn save_example(&self, path: &Path) -> Result<bool, DomainError> {
-        if path.exists() {
-            return Ok(false);
-        }
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -58,7 +56,21 @@ impl Config {
         }
         let text = toml::to_string_pretty(self)
             .map_err(|err| DomainError::ConfigError(format!("cannot serialize config: {err}")))?;
-        fs::write(path, text).map_err(|err| {
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => return Ok(false),
+            Err(err) => {
+                return Err(DomainError::ConfigError(format!(
+                    "cannot create {}: {err}",
+                    path.display()
+                )));
+            }
+        };
+        file.write_all(text.as_bytes()).map_err(|err| {
             DomainError::ConfigError(format!("cannot write {}: {err}", path.display()))
         })?;
         Ok(true)

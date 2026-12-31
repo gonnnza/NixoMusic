@@ -1,5 +1,5 @@
-use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
+use std::{collections::HashSet, path::PathBuf};
 
 use nixomusic_catalog::{CatalogRepository, FormatInfo, ScanError, ScanStats, ScannedTrack};
 use nixomusic_core::{DomainError, MetadataProvider, TrackSource, identity, normalize_text};
@@ -41,9 +41,22 @@ impl<'a> ScanUseCase<'a> {
             .extra_min_duration
             .unwrap_or(options.config.min_duration_secs);
 
-        let discovered = discover_audio(roots, &excluded)?;
+        let roots = roots
+            .iter()
+            .map(|p| {
+                p.canonicalize().map_err(|err| {
+                    DomainError::ConfigError(format!("cannot resolve {}: {err}", p.display()))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let excluded: Vec<_> = excluded
+            .into_iter()
+            .map(|p| p.canonicalize().unwrap_or(p))
+            .collect();
+        let discovered = discover_audio(&roots, &excluded)?;
         let mut scanned = Vec::with_capacity(discovered.len());
         let mut errors = Vec::new();
+        let mut claimed = HashSet::new();
 
         for path in &discovered {
             let metadata = match self.provider.read(&TrackSource::LocalPath(path.clone())) {
@@ -121,15 +134,14 @@ impl<'a> ScanUseCase<'a> {
                     loudness_db: None,
                 },
             };
-            if let Some(existing_id) = self.catalog.resolve_existing(&candidate)? {
-                candidate.id = existing_id;
-            }
+            candidate.id = self.catalog.resolve_existing(&candidate, &claimed)?;
+            claimed.insert(candidate.id.clone());
             scanned.push(candidate);
         }
 
         if options.dry_run {
             return Ok(ScanStats {
-                scanned: discovered.len(),
+                scanned: scanned.len(),
                 inserted: scanned.len(),
                 errors,
                 ..ScanStats::default()
@@ -137,9 +149,7 @@ impl<'a> ScanUseCase<'a> {
         }
 
         let mut stats = self.catalog.upsert_scanned(&scanned)?;
-        let ids: Vec<String> = scanned.iter().map(|t| t.id.clone()).collect();
-        stats.removed = self.catalog.prune_missing(&ids)?;
-        stats.scanned = discovered.len();
+        stats.removed = self.catalog.prune_missing(&roots, &excluded)?;
         stats.errors = errors;
         Ok(stats)
     }

@@ -67,4 +67,26 @@ pub enum Commands {
 
     /// Muestra el detalle completo de una pista por id o ruta
     Info { id_or_path: String },
+
+    /// Audita tags faltantes y posibles duplicados en el catálogo
+    Audit {
+        path: Option<PathBuf>,
+        #[arg(long)]
+        fail_on_issues: bool,
+    },
+
+    /// Muestra o inicializa la configuración
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigAction {
+    Show,
+    Init {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
 }

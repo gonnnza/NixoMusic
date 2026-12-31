@@ -8,7 +8,7 @@ Inspirada en el dominio de `song.db` de ArchiveTune, recortada al alcance local 
 ### `track`
 | Campo | Tipo | Regla |
 |---|---|---|
-| `id` | TEXT PK | UUIDv5 sobre ruta canónica normalizada; estable ante re-escaneos |
+| `id` | TEXT PK | UUIDv5 sobre ruta canónica y discriminador; estable ante re-escaneos |
 | `path` | TEXT UNIQUE NOT NULL | Ruta absoluta canónica del archivo en disco |
 | `title` | TEXT NULL | Tag original; `NULL` si ausente o centinela desconocido |
 | `title_norm` | TEXT NOT NULL | NFKC + lowercase + colapso de espacios |
@@ -79,9 +79,11 @@ por el binario → `DomainError::DbVersionAhead` (exit 4), sin borrado (R-004).
 [ausente] --scan(path nuevo)--> Indexed
 Indexed   --scan(mtime/size igual)--> Indexed (sin escritura)
 Indexed   --scan(mtime/size distinto)--> Stale --> relectura de tags --> Updated (misma id)
-Indexed   --scan(path ya no existe)--> Removed (DELETE en transacción + cascade)
-Removed   --scan(path conocido en local_music_alias)--> Indexed (id preservada)
-Indexed   --scan(renombrado, sin alias previo)--> Updated
+Indexed   --scan(path confirmado ausente dentro de las raíces escaneadas)--> Removed
+Indexed   --scan(renombrado, coincidencia única con ruta anterior ausente)--> Updated
   (resolución por `track.fingerprint` + `track.date_modified` + `track.size_bytes`;
-   la ruta anterior se registra en `local_music_alias` para renombrados futuros)
+   la ruta anterior queda registrada como alias de consulta)
 ```
+
+Las pistas fuera del alcance de un escaneo parcial, excluidas o que siguen
+presentes pero no pueden leerse no se eliminan del catálogo.

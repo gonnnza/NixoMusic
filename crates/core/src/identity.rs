@@ -1,5 +1,4 @@
 use std::path::Path;
-use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 const NAMESPACE_PATH: Uuid = Uuid::from_bytes([
@@ -17,9 +16,14 @@ const NAMESPACE_ALBUM: Uuid = Uuid::from_bytes([
 
 /// UUIDv5 estable sobre la ruta canónica del archivo; base de `track.id`.
 pub fn track_id(path: &Path) -> String {
-    let raw = path.to_string_lossy().replace('\\', "/");
-    let canonical: String = raw.nfkc().collect::<String>().to_lowercase();
-    Uuid::new_v5(&NAMESPACE_PATH, canonical.trim().as_bytes()).to_string()
+    track_id_with_generation(path, 0)
+}
+
+pub fn track_id_with_generation(path: &Path, generation: u64) -> String {
+    let mut key = path.as_os_str().as_encoded_bytes().to_vec();
+    key.push(0);
+    key.extend_from_slice(&generation.to_le_bytes());
+    Uuid::new_v5(&NAMESPACE_PATH, &key).to_string()
 }
 
 /// Hash estable de identidad de contenido para `audit` (`possible_duplicate`).

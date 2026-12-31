@@ -22,16 +22,6 @@ pub fn discover_audio(
     let mut found = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
-    let excluded_norm: Vec<String> = excluded
-        .iter()
-        .map(|p| {
-            p.to_string_lossy()
-                .replace('\\', "/")
-                .trim_end_matches('/')
-                .to_lowercase()
-        })
-        .collect();
-
     for root in roots {
         if !root.exists() {
             return Err(DomainError::ConfigError(format!(
@@ -39,7 +29,15 @@ pub fn discover_audio(
                 root.display()
             )));
         }
-        for entry in WalkDir::new(root).follow_links(false).into_iter() {
+        for entry in WalkDir::new(root)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|entry| {
+                !excluded
+                    .iter()
+                    .any(|prefix| entry.path().starts_with(prefix))
+            })
+        {
             let entry = entry.map_err(|err| {
                 DomainError::StorageError(format!("walk error at {}: {err}", root.display()))
             })?;
@@ -47,18 +45,7 @@ pub fn discover_audio(
                 continue;
             }
             let path = entry.path();
-            let norm = path
-                .to_string_lossy()
-                .replace('\\', "/")
-                .trim_end_matches('/')
-                .to_lowercase();
-            if excluded_norm
-                .iter()
-                .any(|prefix| norm == *prefix || norm.starts_with(&format!("{prefix}/")))
-            {
-                continue;
-            }
-            if is_supported_audio(path) && seen.insert(norm) {
+            if is_supported_audio(path) && seen.insert(path.to_path_buf()) {
                 found.push(path.to_path_buf());
             }
         }

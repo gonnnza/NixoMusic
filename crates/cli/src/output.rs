@@ -1,10 +1,39 @@
 use std::path::Path;
 
+use nixomusic_app::usecases::audit::AuditReport;
 use nixomusic_catalog::{ScanStats, TrackDetail, TrackSummary};
 use nixomusic_core::TrackMetadata;
 use serde::Serialize;
 
 use crate::args::OutputFormat;
+
+pub fn print_document(
+    format: OutputFormat,
+    value: &impl Serialize,
+) -> Result<(), serde_json::Error> {
+    let rendered = match format {
+        OutputFormat::Human | OutputFormat::Json => serde_json::to_string_pretty(value)?,
+        OutputFormat::Jsonl => serde_json::to_string(value)?,
+    };
+    println!("{rendered}");
+    Ok(())
+}
+
+pub fn print_audit(format: OutputFormat, report: &AuditReport) -> Result<(), serde_json::Error> {
+    if format == OutputFormat::Human {
+        println!(
+            "Checked: {} | issues: {}",
+            report.checked,
+            report.issues.len()
+        );
+        for issue in &report.issues {
+            println!("{} | {} | {}", issue.code, issue.path, issue.message);
+        }
+        Ok(())
+    } else {
+        print_document(format, report)
+    }
+}
 
 #[derive(Serialize)]
 struct FormatOutput<'a> {

@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nixomusic_core::{DomainError, identity, normalize_text};
@@ -79,31 +80,7 @@ impl CatalogRepository for CatalogDb {
             for t in tracks {
                 let path_str = t.path.to_string_lossy().to_string();
                 let norm_path = normalize_alias(&path_str);
-                let canonical: Option<String> = tx
-                    .query_row(
-                        "SELECT canonical_id FROM local_music_alias WHERE alias_value = ?1",
-                        params![norm_path],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(db_err)?;
-                let id = match canonical {
-                    Some(id) => id,
-                    None => {
-                        // Renombrado sin alias previo: mtime + tamaño + huella de
-                        // contenido identifican el mismo archivo (data-model.md).
-                        let by_content: Option<String> = tx
-                            .query_row(
-                                "SELECT id FROM track WHERE fingerprint = ?1
-                                 AND date_modified = ?2 AND size_bytes = ?3 LIMIT 1",
-                                params![t.fingerprint, t.date_modified, t.size_bytes as i64],
-                                |r| r.get(0),
-                            )
-                            .optional()
-                            .map_err(db_err)?;
-                        by_content.unwrap_or_else(|| t.id.clone())
-                    }
-                };
+                let id = &t.id;
 
                 let existing: Option<(i64, i64, String)> = tx
                     .query_row(
@@ -188,38 +165,37 @@ impl CatalogRepository for CatalogDb {
                 )
                 .map_err(db_err)?;
 
-                upsert_format(&tx, &id, &t.format)?;
-                upsert_artists(&tx, &id, &t.artists)?;
-                upsert_album(&tx, &id, t.album.as_deref(), t.disc_number, t.track_number)?;
+                upsert_format(&tx, id, &t.format)?;
+                upsert_artists(&tx, id, &t.artists)?;
+                upsert_album(&tx, id, t.album.as_deref(), t.disc_number, t.track_number)?;
             }
             tx.commit().map_err(db_err)?;
             Ok(stats)
         })
     }
 
-    fn prune_missing(&self, present_ids: &[String]) -> Result<usize, DomainError> {
+    fn prune_missing(&self, roots: &[PathBuf], excluded: &[PathBuf]) -> Result<usize, DomainError> {
         self.with_conn(|conn| {
             let tx = conn.transaction().map_err(db_err)?;
-            tx.execute("CREATE TEMP TABLE present_ids (id TEXT PRIMARY KEY)", [])
-                .map_err(db_err)?;
-            for chunk in present_ids.chunks(500) {
-                let marks = vec!["(?)"; chunk.len()].join(", ");
-                let sql = format!("INSERT OR IGNORE INTO present_ids (id) VALUES {marks}");
-                let values: Vec<&dyn rusqlite::ToSql> =
-                    chunk.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
-                tx.execute(&sql, values.as_slice()).map_err(db_err)?;
+            let paths = {
+                let mut stmt = tx.prepare("SELECT path FROM track").map_err(db_err)?;
+                stmt.query_map([], |row| row.get::<_, String>(0))
+                    .map_err(db_err)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(db_err)?
+            };
+            let mut removed = 0;
+            for path in paths {
+                let file = Path::new(&path);
+                if roots.iter().any(|root| file.starts_with(root))
+                    && !excluded.iter().any(|root| file.starts_with(root))
+                    && matches!(file.try_exists(), Ok(false))
+                {
+                    removed += tx
+                        .execute("DELETE FROM track WHERE path = ?1", [&path])
+                        .map_err(db_err)?;
+                }
             }
-            let removed = tx
-                .execute(
-                    "DELETE FROM track WHERE id NOT IN (SELECT id FROM present_ids)",
-                    [],
-                )
-                .map_err(db_err)?;
-            tx.execute(
-                "DELETE FROM local_music_alias WHERE canonical_id NOT IN (SELECT id FROM track)",
-                [],
-            )
-            .map_err(db_err)?;
             tx.commit().map_err(db_err)?;
             Ok(removed)
         })
@@ -513,32 +489,63 @@ impl CatalogRepository for CatalogDb {
         })
     }
 
-    fn resolve_existing(&self, track: &ScannedTrack) -> Result<Option<String>, DomainError> {
+    fn resolve_existing(
+        &self,
+        track: &ScannedTrack,
+        claimed: &HashSet<String>,
+    ) -> Result<String, DomainError> {
         self.with_conn(|conn| {
-            let path_norm = normalize_alias(&track.path.to_string_lossy());
-            let by_alias: Option<String> = conn
+            let exact: Option<String> = conn
                 .query_row(
-                    "SELECT canonical_id FROM local_music_alias WHERE alias_value = ?1",
-                    params![path_norm],
+                    "SELECT id FROM track WHERE path = ?1",
+                    params![track.path.to_string_lossy()],
                     |r| r.get(0),
                 )
                 .optional()
                 .map_err(db_err)?;
-            if by_alias.is_some() {
-                return Ok(by_alias);
+            if let Some(id) = exact {
+                return Ok(id);
             }
-            conn.query_row(
-                "SELECT id FROM track WHERE fingerprint = ?1
-                 AND date_modified = ?2 AND size_bytes = ?3 LIMIT 1",
-                params![
-                    track.fingerprint,
-                    track.date_modified,
-                    track.size_bytes as i64
-                ],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(db_err)
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, path FROM track WHERE fingerprint = ?1
+                 AND date_modified = ?2 AND size_bytes = ?3",
+                )
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map(
+                    params![
+                        track.fingerprint,
+                        track.date_modified,
+                        track.size_bytes as i64
+                    ],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .map_err(db_err)?;
+            let mut matches = Vec::new();
+            for row in rows {
+                let (id, path) = row.map_err(db_err)?;
+                if matches!(Path::new(&path).try_exists(), Ok(false)) {
+                    matches.push(id);
+                }
+            }
+            if matches.len() == 1 && !claimed.contains(&matches[0]) {
+                return Ok(matches.remove(0));
+            }
+            for generation in 0.. {
+                let id = identity::track_id_with_generation(&track.path, generation);
+                let occupied: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM track WHERE id = ?1)",
+                        [&id],
+                        |r| r.get(0),
+                    )
+                    .map_err(db_err)?;
+                if !occupied && !claimed.contains(&id) {
+                    return Ok(id);
+                }
+            }
+            unreachable!()
         })
     }
 }

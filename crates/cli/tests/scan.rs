@@ -129,5 +129,29 @@ fn rename_preserves_track_id_via_alias() {
     );
     let after: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
     assert_eq!(after["id"], id);
-    assert_eq!(after["path"], new);
+    assert_eq!(
+        after["path"],
+        std::fs::canonicalize(new).unwrap().to_str().unwrap()
+    );
+}
+
+#[test]
+fn partial_scan_does_not_remove_tracks_from_other_roots() {
+    let dir = TempDir::new().unwrap();
+    let library = create_library(&dir);
+    let other = dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    write_tagged_mp3(&other, "other.mp3", &[("TIT2", "Other")], 3);
+    let other = other.to_str().unwrap();
+    assert_eq!(run(&dir, &["scan", &library]).0, 0);
+    assert_eq!(run(&dir, &["scan", other]).0, 0);
+    std::fs::remove_file(std::path::Path::new(&library).join("b.mp3")).unwrap();
+    let (code, out, err) = run(&dir, &["scan", &library, "--format", "json"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["removed"], 1);
+    let (code, out, err) = run(&dir, &["list", "--format", "json"]);
+    assert_eq!(code, 0, "{err}");
+    let list: Vec<Value> = serde_json::from_str(&out).unwrap();
+    assert_eq!(list.len(), 3);
+    assert!(list.iter().any(|row| row["title"] == "Other"));
 }

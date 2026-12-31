@@ -104,12 +104,12 @@ description: "Task list for NixoMusic 001-local-catalog-core"
 
 ### Tests for User Story 3 (TDD: deben fallar primero)
 
-- [ ] T030 [P] [US3] Test de integración en `crates/cli/tests/audit.rs`: `missing_artist`, `missing_title`, `missing_album`, `zero_duration`, `possible_duplicate` con duración ±3 s; verifica exit `0` y exit `1` con `--fail-on-issues` (US3.1, US3.2, `contracts/cli.md`)
+- [x] T030 [P] [US3] Test de integración en `crates/cli/tests/audit.rs`: `missing_artist`, `missing_title`, `missing_album`, `zero_duration`, `possible_duplicate` con duración ±3 s; verifica exit `0` y exit `1` con `--fail-on-issues` (US3.1, US3.2, `contracts/cli.md`)
 
 ### Implementation for User Story 3
 
-- [ ] T031 [US3] Implementar `crates/app/src/usecases/audit.rs` usando `track.missing_tags`, `track.fingerprint`, `track.duration_secs` y `track.path` según `data-model.md` y `contracts/cli.md` (US3, FR-003, R-007)
-- [ ] T032 [US3] Conectar `audit` en `crates/cli/src/main.rs` con el código de salida condicional (`contracts/cli.md`)
+- [x] T031 [US3] Implementar `crates/app/src/usecases/audit.rs` usando `track.missing_tags`, `track.fingerprint`, `track.duration_secs` y `track.path` según `data-model.md` y `contracts/cli.md` (US3, FR-003, R-007)
+- [x] T032 [US3] Conectar `audit` en `crates/cli/src/main.rs` con el código de salida condicional (`contracts/cli.md`)
 
 **Checkpoint**: US3 funcional sin romper US1/US2.
 
@@ -144,11 +144,11 @@ description: "Task list for NixoMusic 001-local-catalog-core"
 
 ### Tests for User Story 5 (TDD: deben fallar primero)
 
-- [ ] T038 [P] [US5] Test de integración en `crates/cli/tests/config.rs`: `min_duration_secs = 30` omite pistas cortas; `--data-dir` y `--config` tienen prioridad sobre defaults; `config init` no sobrescribe existente (US5.1, US5.2, FR-009)
+- [x] T038 [P] [US5] Test de integración en `crates/cli/tests/config.rs`: el umbral `min_duration_secs` omite pistas cortas; `--data-dir` y `--config` tienen prioridad sobre defaults; `config init` no sobrescribe existente (US5.1, US5.2, FR-009)
 
 ### Implementation for User Story 5
 
-- [ ] T039 [US5] Completar `crates/io/src/config.rs` con merge de defaults + TOML + flags y conectarlo a `scan`, `config show` y `config init` en `crates/cli/src/main.rs` (FR-009, US5)
+- [x] T039 [US5] Completar `crates/io/src/config.rs` con merge de defaults + TOML + flags y conectarlo a `scan`, `config show` y `config init` en `crates/cli/src/main.rs` (FR-009, US5)
 
 **Checkpoint**: las 5 historias son independientemente funcionales.
 

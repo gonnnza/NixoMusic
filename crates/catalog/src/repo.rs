@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{collections::HashSet, path::PathBuf};
 
 use nixomusic_core::DomainError;
 use serde::Serialize;
@@ -90,11 +90,15 @@ pub struct ScanError {
 
 pub trait CatalogRepository: Send + Sync {
     fn upsert_scanned(&self, tracks: &[ScannedTrack]) -> Result<ScanStats, DomainError>;
-    fn prune_missing(&self, present_ids: &[String]) -> Result<usize, DomainError>;
+    fn prune_missing(&self, roots: &[PathBuf], excluded: &[PathBuf]) -> Result<usize, DomainError>;
     fn list_tracks(&self, filter: &TrackFilter) -> Result<Vec<TrackSummary>, DomainError>;
     fn get_track(&self, id_or_path: &str) -> Result<Option<TrackDetail>, DomainError>;
     fn resolve_alias(&self, path: &str) -> Result<Option<String>, DomainError>;
-    /// Resuelve el `id` canónico de una pista ya conocida por alias de ruta o
-    /// por huella + mtime + tamaño (renombrados sin alias previo).
-    fn resolve_existing(&self, track: &ScannedTrack) -> Result<Option<String>, DomainError>;
+    /// Conserva el ID por ruta vigente o al reconocer un renombrado no ambiguo.
+    /// Para archivos nuevos devuelve un ID libre.
+    fn resolve_existing(
+        &self,
+        track: &ScannedTrack,
+        claimed: &HashSet<String>,
+    ) -> Result<String, DomainError>;
 }
