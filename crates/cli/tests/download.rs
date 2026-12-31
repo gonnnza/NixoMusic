@@ -34,6 +34,15 @@ fn queue_and_pause_persist_independently_of_catalog() {
     assert_eq!(listed[0]["state"], "paused");
     assert!(temp.path().join("downloads/downloads.db").is_file());
     assert!(!temp.path().join("catalog.db").exists());
+    let folder = temp.path().join("downloads").join(&id);
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("keep.txt"), b"not owned").unwrap();
+    std::fs::write(folder.join("audio.part"), b"partial").unwrap();
+    assert!(run(&["remove", &id]).status.success());
+    assert!(!folder.join("audio.part").exists());
+    assert!(folder.join("keep.txt").is_file());
+    let empty: Value = serde_json::from_slice(&run(&["list"]).stdout).unwrap();
+    assert_eq!(empty, serde_json::json!([]));
 }
 
 #[cfg(unix)]

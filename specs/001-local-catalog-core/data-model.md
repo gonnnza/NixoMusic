@@ -20,7 +20,7 @@ Inspirada en el dominio de `song.db` de ArchiveTune, recortada al alcance local 
 | `date_modified` | INTEGER NOT NULL | Segundos Unix (`mtime`) |
 | `is_local` | INTEGER NOT NULL DEFAULT 1 | Siempre `1` en `001` |
 | `date_added` | TEXT NOT NULL | RFC 3339 UTC |
-| `artwork_path` | TEXT NULL | Ruta relativa a `data_dir/artwork/` (solo si `inspect` la solicitó) |
+| `artwork_path` | TEXT NULL | Reservado para un caché gestionado. `inspect --artwork-out` exporta bajo demanda sin escribir el catálogo. |
 | `missing_tags` | TEXT NOT NULL | Array JSON de códigos (`missing_title`, `missing_artist`, `missing_album`, `zero_duration`) |
 | `fingerprint` | TEXT NOT NULL | Hash de `title_norm|artists_norm|album_norm`; base de `possible_duplicate` (±3 s) |
 

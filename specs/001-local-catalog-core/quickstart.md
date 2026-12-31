@@ -42,8 +42,8 @@ Objetivos: `<10 s` para escanear 5.000 pistas y `<300 ms` hasta mostrar 50.000
 pistas en la TUI. Los benchmarks miden y reportan tiempos, no bloquean CI por
 variación del entorno. Los fixtures y el catálogo se crean en temporales.
 
-Referencia de validación en Linux (release, datos sintéticos): **0,572 s** para
-el primer escaneo y **124 ms** hasta mostrar el catálogo. No son garantías
+Referencia de validación en Linux (release, datos sintéticos): **0,552 s** para
+el primer escaneo y **125 ms** hasta mostrar el catálogo. No son garantías
 para otros sistemas o bibliotecas reales.
 
 ## Referencias

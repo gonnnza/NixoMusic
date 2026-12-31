@@ -11,6 +11,55 @@ fn bin() -> &'static str {
 }
 
 #[test]
+fn inspect_can_extract_cover_without_overwriting_or_altering_audio() {
+    use lofty::{
+        config::{ParseOptions, WriteOptions},
+        file::{BoundTaggedFile, TaggedFileExt},
+        picture::{MimeType, Picture, PictureType},
+    };
+    let dir = TempDir::new().unwrap();
+    let audio = write_tagged_mp3(dir.path(), "cover.mp3", &[("TIT2", "Song")], 3);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&audio)
+        .unwrap();
+    let mut tagged = BoundTaggedFile::read_from(file, ParseOptions::new()).unwrap();
+    let picture = b"\xff\xd8\xff\xd9";
+    tagged.primary_tag_mut().unwrap().push_picture(
+        Picture::unchecked(picture.to_vec())
+            .mime_type(MimeType::Jpeg)
+            .pic_type(PictureType::CoverFront)
+            .build(),
+    );
+    tagged.save(WriteOptions::default()).unwrap();
+    drop(tagged);
+    let original = std::fs::read(&audio).unwrap();
+    let dest = dir.path().join("cover.jpg");
+    let run = || {
+        Command::new(bin())
+            .arg("inspect")
+            .arg(&audio)
+            .arg("--artwork-out")
+            .arg(&dest)
+            .args(["--format", "json"])
+            .output()
+            .unwrap()
+    };
+    let output = run();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["artwork"]["mime_type"], "image/jpeg");
+    assert_eq!(std::fs::read(&dest).unwrap(), picture);
+    assert_eq!(run().status.code(), Some(3));
+    assert_eq!(std::fs::read(&audio).unwrap(), original);
+}
+
+#[test]
 fn inspect_returns_exact_json_without_creating_db() {
     let dir = TempDir::new().unwrap();
     let data_dir = dir.path().join("data");

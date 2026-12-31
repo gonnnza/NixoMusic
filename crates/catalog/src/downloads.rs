@@ -104,6 +104,13 @@ impl DownloadIndex {
         self.get(id)
     }
 
+    pub fn remove(&self, id: i64) -> Result<(), DomainError> {
+        self.0
+            .execute("DELETE FROM download WHERE id=?1", [id])
+            .map_err(storage)?;
+        Ok(())
+    }
+
     pub fn start(&self, id: i64) -> Result<(), DomainError> {
         self.0
             .execute(

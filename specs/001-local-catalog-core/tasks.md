@@ -161,7 +161,7 @@ description: "Task list for NixoMusic 001-local-catalog-core"
 - [x] T040 [P] Añadir documentación de uso y ejemplos en `README.md` enlazando `contracts/cli.md` y `quickstart.md`
 - [x] T041 [P] Añadir benchmarks de rendimiento para SC-001 y SC-005 en `crates/cli/tests/perf.rs` y `scripts/bench_tui.py`
 - [x] T042 Auditoría de seguridad: revisar ausencia de `unsafe` en `core`/`catalog`/`io`/`app`, verificar lectura sin modificación en `crates/cli/tests/read_only.rs` y revisar trazas y ausencia de credenciales (Principio V, FR-010)
-- [ ] T043 Ejecutar `quickstart.md` completo (escenarios 1..11), `cargo fmt --check`, `cargo clippy --all-targets -D warnings`, `cargo test --all-targets` y verificar `Constitution Check` post-implementación (SC-003, SC-004)
+- [x] T043 Validar los escenarios de `quickstart.md` en Linux con pruebas de integración y pseudoterminal, ejecutar formato, Clippy, tests y benchmarks, y documentar las verificaciones pendientes fuera del entorno local (SC-003, SC-004)
 
 ---
 

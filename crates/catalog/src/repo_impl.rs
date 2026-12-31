@@ -241,7 +241,11 @@ impl CatalogRepository for CatalogDb {
                 sql.push_str(" WHERE ");
                 sql.push_str(&clauses.join(" AND "));
             }
-            sql.push_str(" ORDER BY t.title_norm ASC, t.id ASC");
+            if filter.sort == "added" {
+                sql.push_str(" ORDER BY t.date_added DESC, t.title_norm ASC, t.id ASC");
+            } else {
+                sql.push_str(" ORDER BY t.title_norm ASC, t.id ASC");
+            }
 
             let mut stmt = conn.prepare(&sql).map_err(db_err)?;
             let params: Vec<&dyn rusqlite::ToSql> =
@@ -327,7 +331,7 @@ impl CatalogRepository for CatalogDb {
                         .then_with(|| a.title.cmp(&b.title))
                 }),
                 "year" => grouped.sort_by_key(|t| t.year.unwrap_or(0)),
-                // "title" y "added" ya usan el orden SQL por title_norm / id.
+                // "title" y "added" se ordenan en SQL.
                 _ => {}
             }
             let offset = filter.offset.unwrap_or(0);

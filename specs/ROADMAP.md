@@ -6,7 +6,7 @@
 
 | Spec | Título | Equivalente conceptual en ArchiveTune | Estado |
 |------|--------|--------------------------------------|--------|
-| `001-local-catalog-core` | Catálogo local + CLI + TUI | `LocalSongScanner`, `LocalAudioMetadataReader`, `song.db` | Validación final |
+| `001-local-catalog-core` | Catálogo local + CLI + TUI | `LocalSongScanner`, `LocalAudioMetadataReader`, `song.db` | Escenarios y rendimiento validados en Linux |
 | [`007-local-playback`](007-local-playback/spec.md) | Reproductor integrado, cola y controles | Reproductor y cola | Implementado; pendiente validar salida física y ejecución en macOS/Windows |
 | [`002-provider-metadata`](002-provider-metadata/spec.md) | Metadatos online mediante MusicBrainz y YouTube Data API | `LocalMetadataRepository`, `MediaInfoRepository` | Búsqueda y sugerencias disponibles; sin escritura de metadatos remotos |
 | [`003-offline-downloads`](003-offline-downloads/spec.md) | Cola offline y descargas reanudables desde fuentes autorizadas | `DownloadUtil`, `ExoDownloadService`, `FormatEntity` | Implementado; reanudación y tags probados con datos locales |
@@ -17,8 +17,9 @@
 ## Estado de implementación (2026-12-31)
 
 - `001`: disponibles `inspect`, `scan`, `list`, `info`, `audit` y `config show|init`.
-  Disponible también la TUI de biblioteca y detalles. Pendiente: validación
-  final, incluidos los objetivos de rendimiento.
+  La TUI tiene biblioteca y detalles; `inspect --artwork-out` exporta una
+  portada sin modificar el audio original. En Linux, ambas metas de
+  rendimiento se verificaron con datos sintéticos.
 - `001` Phase 1 (Setup) y Phase 2 (Foundational) completadas y verificadas
   (`cargo test -p nixomusic-core -p nixomusic-catalog -p nixomusic-io`: 6/6 OK).
 - Cambio de diseño registrado en `research.md` R-004: migraciones propias en

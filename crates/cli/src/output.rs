@@ -3,6 +3,7 @@ use std::path::Path;
 use nixomusic_app::usecases::audit::AuditReport;
 use nixomusic_catalog::{ScanStats, TrackDetail, TrackSummary};
 use nixomusic_core::TrackMetadata;
+use nixomusic_io::local_metadata::ArtworkInfo;
 use serde::Serialize;
 
 use crate::args::OutputFormat;
@@ -59,10 +60,14 @@ struct InspectOutput<'a> {
     size_bytes: u64,
     missing_tags: Vec<&'a str>,
     format: FormatOutput<'a>,
-    artwork: Option<String>,
+    artwork: Option<&'a ArtworkInfo>,
 }
 
-fn to_output<'a>(path: &Path, metadata: &'a TrackMetadata) -> InspectOutput<'a> {
+fn to_output<'a>(
+    path: &Path,
+    metadata: &'a TrackMetadata,
+    artwork: Option<&'a ArtworkInfo>,
+) -> InspectOutput<'a> {
     let props = &metadata.properties;
     InspectOutput {
         path: path.display().to_string(),
@@ -83,7 +88,7 @@ fn to_output<'a>(path: &Path, metadata: &'a TrackMetadata) -> InspectOutput<'a> 
             sample_rate: props.sample_rate,
             content_length: props.content_length,
         },
-        artwork: None,
+        artwork,
     }
 }
 
@@ -91,6 +96,7 @@ pub fn print_inspect(
     format: OutputFormat,
     path: &Path,
     metadata: &TrackMetadata,
+    artwork: Option<&ArtworkInfo>,
 ) -> Result<(), serde_json::Error> {
     match format {
         OutputFormat::Human => {
@@ -116,6 +122,13 @@ pub fn print_inspect(
             );
             println!("Duration: {} s", metadata.properties.duration_secs);
             println!("Format:  {}", metadata.properties.mime_type);
+            if let Some(artwork) = artwork {
+                println!(
+                    "Portada:  {} ({} B)",
+                    artwork.path.display(),
+                    artwork.size_bytes
+                );
+            }
             if !metadata.missing_tags.is_empty() {
                 let tags: Vec<&str> = metadata.missing_tags.iter().map(|t| t.as_str()).collect();
                 println!("Missing: {}", tags.join(", "));
@@ -125,12 +138,15 @@ pub fn print_inspect(
         OutputFormat::Json => {
             println!(
                 "{}",
-                serde_json::to_string_pretty(&to_output(path, metadata))?
+                serde_json::to_string_pretty(&to_output(path, metadata, artwork))?
             );
             Ok(())
         }
         OutputFormat::Jsonl => {
-            println!("{}", serde_json::to_string(&to_output(path, metadata))?);
+            println!(
+                "{}",
+                serde_json::to_string(&to_output(path, metadata, artwork))?
+            );
             Ok(())
         }
     }

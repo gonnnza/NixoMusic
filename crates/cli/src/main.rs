@@ -89,10 +89,16 @@ async fn play(path: &std::path::Path) -> Result<i32, DomainError> {
 fn dispatch(cli: &Cli) -> Result<i32, DomainError> {
     let provider = LocalFileMetadataProvider;
     match &cli.command {
-        Some(Commands::Inspect { path }) => {
+        Some(Commands::Inspect { path, artwork_out }) => {
             // US1: no abre ni crea base de datos.
             let metadata = InspectUseCase::new(&provider).run(path)?;
-            output::print_inspect(cli.format, path, &metadata).map_err(output_error)?;
+            let artwork = artwork_out
+                .as_deref()
+                .map(|dest| nixomusic_io::local_metadata::extract_artwork(path, dest))
+                .transpose()?
+                .flatten();
+            output::print_inspect(cli.format, path, &metadata, artwork.as_ref())
+                .map_err(output_error)?;
             Ok(0)
         }
         Some(Commands::Config { action }) => {

@@ -1,4 +1,8 @@
-use std::path::Path;
+use std::{
+    fs::OpenOptions,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
@@ -8,6 +12,54 @@ use nixomusic_core::{
     AudioProperties, DomainError, MetadataProvider, MissingTag, TrackMetadata, TrackSource,
     clean_tag, normalize::parse_number, normalize::parse_year,
 };
+use serde::Serialize;
+
+#[derive(Serialize)]
+pub struct ArtworkInfo {
+    pub mime_type: Option<String>,
+    pub size_bytes: usize,
+    pub path: PathBuf,
+}
+
+/// Copia solo la carátula embebida y nunca abre el audio para escritura.
+pub fn extract_artwork(audio: &Path, output: &Path) -> Result<Option<ArtworkInfo>, DomainError> {
+    let tagged = Probe::open(audio)
+        .map_err(|error| read_err(audio, error))?
+        .options(
+            ParseOptions::new()
+                .read_properties(false)
+                .read_cover_art(true),
+        )
+        .read()
+        .map_err(|error| parse_err(audio, error))?;
+    let pictures = tagged.tags().iter().flat_map(|tag| tag.pictures());
+    let picture = pictures
+        .clone()
+        .find(|picture| picture.pic_type() == lofty::picture::PictureType::CoverFront)
+        .or_else(|| pictures.into_iter().next());
+    let Some(picture) = picture else {
+        return Ok(None);
+    };
+    if picture.data().len() > 16 * 1024 * 1024 {
+        return Err(DomainError::StorageError(
+            "la carátula embebida supera 16 MiB".into(),
+        ));
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)
+        .map_err(|error| {
+            DomainError::StorageError(format!("no se pudo crear {}: {error}", output.display()))
+        })?;
+    file.write_all(picture.data())
+        .map_err(|error| DomainError::StorageError(error.to_string()))?;
+    Ok(Some(ArtworkInfo {
+        mime_type: picture.mime_type().map(|mime| mime.as_str().to_owned()),
+        size_bytes: picture.data().len(),
+        path: output.to_path_buf(),
+    }))
+}
 
 /// Proveedor local de metadata basado en `lofty`; nunca escribe en el archivo.
 #[derive(Debug, Default, Clone, Copy)]

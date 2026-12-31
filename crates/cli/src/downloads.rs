@@ -42,6 +42,23 @@ pub fn dispatch(cli: &Cli, action: &DownloadAction) -> Result<i32, DomainError> 
         DownloadAction::Pause { id } => {
             serde_json::to_value(index.request_pause(*id)?).map_err(storage)?
         }
+        DownloadAction::Remove { id } => {
+            let item = index.get(*id)?;
+            validate_name(&item.name)?;
+            let folder = root.join(id.to_string());
+            fs::create_dir_all(&folder).map_err(storage)?;
+            let _lock = lock_job(&folder)?;
+            for name in [&item.name, "audio.part"] {
+                let path = folder.join(name);
+                match fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(storage(error)),
+                }
+            }
+            index.remove(*id)?;
+            serde_json::json!({"removed": id})
+        }
         DownloadAction::Resume { id } => {
             let result = resume(&root, &index, *id)?;
             let path = (result.state == "complete").then(|| destination(&root, &result));

@@ -7,6 +7,8 @@ la entrada de producción exige TLS y no altera los tags originales por defecto.
 - `download add URL --name cancion.flac` encola sin red. `download resume ID`
   ejecuta en primer plano; `download pause ID` puede invocarse desde otra
   terminal; `download list` consulta SQLite sin red.
+- `download remove ID` quita solo el registro y los archivos gestionados
+  del trabajo. Un bloqueo impide borrarlos mientras otra sesión los descarga.
 - Solo URLs directas HTTPS de fuentes que permiten descarga. No se admiten
   credenciales, query ni redirecciones. Se exige una longitud conocida de
   hasta 1 GiB. No hay resolución de streams de YouTube Music.

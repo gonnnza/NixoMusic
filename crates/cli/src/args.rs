@@ -40,7 +40,12 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Commands {
     /// Lee tags y propiedades de un archivo sin modificar nada ni crear BD
-    Inspect { path: PathBuf },
+    Inspect {
+        path: PathBuf,
+        /// Guardá la portada embebida en un archivo nuevo, sin sobrescribir
+        #[arg(long)]
+        artwork_out: Option<PathBuf>,
+    },
 
     /// Reproduce un archivo local en el dispositivo de audio predeterminado
     Play { path: PathBuf },
@@ -123,6 +128,10 @@ pub enum DownloadAction {
     },
     /// Solicita pausar la descarga, incluso desde otra terminal
     Pause {
+        id: i64,
+    },
+    /// Elimina el registro y los archivos gestionados de una descarga inactiva
+    Remove {
         id: i64,
     },
     /// Abre la URL directa en el descargador externo configurado

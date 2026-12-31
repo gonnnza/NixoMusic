@@ -19,6 +19,10 @@ nixomusic                       # abre la TUI (ver contracts/tui.md)
 ## Subcomandos
 
 ### `inspect <PATH>`
+`--artwork-out <PATH>` extrae la portada embebida a un archivo nuevo. `artwork`
+contiene `mime_type`, `size_bytes` y `path` si se extrajo, o `null` si no se
+solicitó o no hay portada. No sobrescribe el archivo de destino.
+
 Lee tags y propiedades **sin abrir ni crear BD** (US1).
 ```json
 {
