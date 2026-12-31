@@ -1,21 +1,21 @@
 # Estrategia de ramas — NixoMusic
 
-`blood` es la rama principal. Todo desarrollo nuevo, documentación y pull
-requests deben apuntar a `blood`.
+**`main` es la única rama activa.** Todo el trabajo consolidado (catálogo
+local, CLI, TUI, reproducción, metadatos, descargas y módulos WASM) vive en
+`main` con un historial lineal organizado por funcionalidad.
 
-| Rama | Rol | Estado |
-|------|-----|--------|
-| `blood` | Línea principal y destino de CI | Activa |
-| `main` | Historial anterior a la migración | Conservada, sin nuevos pushes de trabajo |
-| `migracion` | Historial de integración anterior | Conservada, sin nuevos pushes de trabajo |
+## Historial
 
-No se sincronizan los cambios de `blood` de vuelta a las ramas históricas.
+Las ramas `blood`, `migracion` y `blood-backup-pre-split` se eliminaron después
+de consolidar y verificar el trabajo en `main`. El historial anterior completo
+permanece como etiqueta local `archive/pre-main-cleanup` y en el reflog de Git
+de la máquina de desarrollo durante el periodo de retención local.
 
 ## Convención de commits
 
 - `docs(...)`: especificación, contratos, README, ADR.
-- `feat(001)`: implementación de la feature `001-local-catalog-core`, por fases TDD.
-- `merge: ...`: merges `--no-ff` entre ramas de integración.
+- `feat(NNN)`: implementación de una feature Spec Kit, por fases TDD.
+- `fix(...)`, `test(...)`, `chore(...)`: correcciones, pruebas y mantenimiento.
 
-Cada fase completada se verifica con `cargo test`, `cargo fmt --check` y
-`cargo clippy --workspace --all-targets -- -D warnings` antes de hacer push.
+Cada commit funcional se verifica con `cargo test`, `cargo fmt --check` y
+`cargo clippy --workspace --all-targets -- -D warnings` antes de publicar.

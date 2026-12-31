@@ -63,7 +63,7 @@ Dentro de OpenCode, los comandos instalados en `.opencode/commands/` permiten:
 **Contratos de `001`**: [`specs/001-local-catalog-core/contracts/`](specs/001-local-catalog-core/contracts/)
 **Ramas**: [`docs/BRANCHES.md`](docs/BRANCHES.md)
 
-El desarrollo activo vive en [`blood`](https://github.com/gonnnza/NixoMusic/tree/blood).
+El desarrollo activo vive en [`main`](https://github.com/gonnnza/NixoMusic/tree/main).
 
 ## Verificación local
 

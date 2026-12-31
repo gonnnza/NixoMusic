@@ -1,6 +1,6 @@
 # Validación de NixoMusic
 
-El desarrollo activo está en `blood`. Las etapas de implementación se
+El desarrollo activo está en `main`. Las etapas de implementación se
 documentan en la [hoja de ruta](../specs/ROADMAP.md).
 
 ## Verificado en Linux
@@ -30,5 +30,5 @@ documentan en la [hoja de ruta](../specs/ROADMAP.md).
 - Verificar audio audible y cambios de dispositivo de salida en hardware
   real. El CI de Linux, macOS y Windows cubre compilación y tests, no audio
   audible en cada máquina.
-- Confirmar `blood` como rama predeterminada en GitHub si todavía figura
-  `main`: requiere acceso administrativo al repositorio.
+- `main` es la única rama de desarrollo y la rama predeterminada del
+  repositorio; las ramas históricas se eliminaron tras consolidar el trabajo.

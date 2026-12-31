@@ -28,7 +28,7 @@
 
 ## Ramas
 
-`blood` es la rama principal para desarrollo, CI y nuevas entregas.
+`main` es la rama principal para desarrollo, CI y nuevas entregas.
 `main` y `migracion` se conservan como historial. Ver `docs/BRANCHES.md`.
 
 ## Decisiones de alcance (2026-12-31)
