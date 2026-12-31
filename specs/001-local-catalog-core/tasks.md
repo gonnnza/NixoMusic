@@ -26,7 +26,7 @@ description: "Task list for NixoMusic 001-local-catalog-core"
 - [x] T001 Crear el workspace `Cargo.toml` con `[workspace.package]` (`edition = "2024"`, `rust-version = "1.89"`, `license = "GPL-3.0"`), miembros `crates/core`, `crates/catalog`, `crates/io`, `crates/app`, `crates/cli`, y `rustfmt.toml` + `.clippy.toml` según `plan.md`
 - [x] T002 [P] Añadir `Cargo.toml` de los 5 crates con dependencias y versiones exactas de `research.md` R-001..R-008 (`lofty 0.26.0`, `rusqlite 0.44.0` bundled, `uuid 1.30.1` v5, `clap 4.6.10`, `ratatui 0.30.2`, `crossterm 0.29.0`, `tokio 1.55.1`, `serde`, `serde_json`, `toml`, `dirs`, `walkdir`, `unicode-normalization`, `tracing`, `tracing-subscriber`, `thiserror`, `anyhow`; dev: `tempfile`, `proptest`)
 - [x] T003 [P] Configurar workflow de CI `.github/workflows/ci.yml` con `cargo fmt --check`, `cargo clippy --all-targets -D warnings` y `cargo test --all-targets` (SC-004)
-- [ ] T004 [P] Crear `crates/cli/tests/common/fixtures.rs` con helper que genera audio sintético válido y escribe tags con `lofty` para MP3/FLAC/OGG/WAV (R-009), sin binarios committeados
+- [x] T004 [P] Crear `crates/cli/tests/common/fixtures.rs` con helper que genera audio sintético válido y escribe tags con `lofty` para MP3/FLAC/OGG/WAV (R-009), sin binarios committeados
 
 ---
 
@@ -59,14 +59,14 @@ description: "Task list for NixoMusic 001-local-catalog-core"
 
 ### Tests for User Story 1 (TDD: deben fallar primero)
 
-- [ ] T017 [P] [US1] Test de contrato en `crates/cli/tests/inspect.rs`: verifica el objeto JSON exacto de `contracts/cli.md`, `stdout` sin texto extra, `stderr` vacío y que NO se crea `catalog.db` (`--data-dir` temporal)
-- [ ] T018 [P] [US1] Test de error en `crates/cli/tests/inspect.rs`: archivo corrupto → `stdout` vacío, `code=READ_ERROR|PARSE_ERROR` en `stderr`, exit `3` (`contracts/cli.md`, US1.2)
-- [ ] T019 [P] [US1] Tests unitarios en `crates/core/src/normalize.rs` + `proptest` para NFKC, centinelas, `"3/12"` y año `1..9999` (FR-003, R-009)
+- [x] T017 [P] [US1] Test de contrato en `crates/cli/tests/inspect.rs`: verifica el objeto JSON exacto de `contracts/cli.md`, `stdout` sin texto extra, `stderr` vacío y que NO se crea `catalog.db` (`--data-dir` temporal)
+- [x] T018 [P] [US1] Test de error en `crates/cli/tests/inspect.rs`: archivo corrupto → `stdout` vacío, `code=READ_ERROR|PARSE_ERROR` en `stderr`, exit `3` (`contracts/cli.md`, US1.2)
+- [x] T019 [P] [US1] Tests unitarios en `crates/core/src/normalize.rs` + `proptest` para NFKC, centinelas, `"3/12"` y año `1..9999` (FR-003, R-009)
 
 ### Implementation for User Story 1
 
-- [ ] T020 [US1] Implementar `crates/app/src/usecases/inspect.rs` invocando `MetadataProvider::read` sobre `TrackSource::LocalPath`, sin acceso a `catalog` (US1, FR-008, FR-010)
-- [ ] T021 [US1] Conectar el subcomando `inspect` en `crates/cli/src/main.rs` al caso de uso y al serializador de `contracts/cli.md` (FR-001, FR-006)
+- [x] T020 [US1] Implementar `crates/app/src/usecases/inspect.rs` invocando `MetadataProvider::read` sobre `TrackSource::LocalPath`, sin acceso a `catalog` (US1, FR-008, FR-010)
+- [x] T021 [US1] Conectar el subcomando `inspect` en `crates/cli/src/main.rs` al caso de uso y al serializador de `contracts/cli.md` (FR-001, FR-006)
 
 **Checkpoint**: US1 funcional y testeable de forma independiente; MVP del inspector listo.
 

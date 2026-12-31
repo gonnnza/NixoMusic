@@ -8,7 +8,8 @@ y desarrollada mediante [GitHub Spec Kit](https://github.com/github/spec-kit)
 > Completadas **Phase 1 (Setup)** y **Phase 2 (Foundational)**: workspace Rust,
 > `core` (dominio puro + traits), `catalog` (SQLite WAL + migraciones
 > transaccionales propias), `io` (`lofty`, `walkdir`, `toml`) y esqueleto de
-> `app`/`cli`. En curso: **US1 `inspect`**.
+> `app`/`cli`. **US1 `inspect` completada (TDD verde: 8 tests)**; en curso:
+> **US2 `scan` / `list` / `info`**.
 > Nota técnica: se descartó `refinery` por conflicto `links = "sqlite3"` con
 > `rusqlite 0.44.0`; ver `specs/001-local-catalog-core/research.md` R-004.
 
