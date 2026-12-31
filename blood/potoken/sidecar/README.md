@@ -47,9 +47,15 @@ un entorno de navegador):
 
 1. **Shim VM zero-dep** (mejor esfuerzo): `node:vm` + `window/navigator/document`
    mínimos. Frágil ante cambios de BotGuard.
-2. **`bgutils-js`** (recomendado en la práctica): instalar `bgutils-js` en esta
-   carpeta (`npm i bgutils-js`) y usarlo dentro de `botguard_provider.mjs`.
-   Sigue siendo un sidecar Node; solo se delega el entorno de BotGuard.
+2. **`bgutils-js`** (integrado en `botguard_provider.mjs`): dependencia npm
+   declarada en `package.json`; el servidor la carga en modo `botguard`.
+   ⚠️ **Hallazgo verificado en esta máquina (2026-12-31):** con un shim mínimo
+   de `window/navigator/document`, `getChallenge` + el VM + `GenerateIT`
+   funcionan (HTTP 200), pero BotGuard **no expone `webPoSignalOutput[0]`**
+   (la fábrica del minter) porque el entorno Node no cumple sus comprobaciones.
+   El provider lanza `BOTGUARD_ENV` (HTTP 502) de forma explícita. Para tokens
+   reales hace falta la opción 3 (motor real) o un entorno de navegador
+   completo (p. ej. el `env` de bgutils-ytdlp-pot-provider).
 3. **Host WebKitGTK**: un pequeño launcher C con `webkit2gtk-4.1` (ya instalado
    en la máquina) que cargue `../assets/po_token.html` con origen
    `https://www.youtube.com` y haga los `fetch` same-origin. Es el motor real

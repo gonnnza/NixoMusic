@@ -91,7 +91,7 @@ class BotGuardProvider {
   async #load() {
     if (this.delegate || this.loadError) return;
     try {
-      const mod = await import(pathToFileURL(new URL('./botguard_provider.mjs', import.meta.url)).href);
+      const mod = await import(new URL('./botguard_provider.mjs', import.meta.url).href);
       this.delegate = await mod.createBotGuardProvider({
         htmlUrl: new URL('../assets/po_token.html', import.meta.url),
       });
