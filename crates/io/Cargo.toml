@@ -28,4 +28,5 @@ plugins = ["dep:wasmi", "dep:serde_json", "dep:tempfile", "downloads"]
 ytdlp = ["dep:serde_json"]
 
 [dev-dependencies]
+tempfile.workspace = true
 wat = "1.264"

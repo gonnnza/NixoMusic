@@ -100,7 +100,10 @@ impl RemoteMetadataProvider for YtDlp {
                 .or_else(|| value.get("channel"))
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let album = value.get("album").and_then(Value::as_str).map(str::to_owned);
+            let album = value
+                .get("album")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             let duration = value
                 .get("duration")
                 .and_then(|duration| duration.as_f64())
@@ -114,6 +117,7 @@ impl RemoteMetadataProvider for YtDlp {
                 duration_secs: duration,
                 channel: value
                     .get("channel")
+                    .or_else(|| value.get("uploader"))
                     .and_then(Value::as_str)
                     .map(str::to_owned),
             });
@@ -141,7 +145,13 @@ pub fn audio_args(executable: &Path) -> Vec<&'static str> {
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.contains("yt-dlp") || name.contains("yt_dlp"));
     if is_ytdlp {
-        vec!["-x", "--audio-format", "mp3", "--embed-metadata", "--no-playlist"]
+        vec![
+            "-x",
+            "--audio-format",
+            "mp3",
+            "--embed-metadata",
+            "--no-playlist",
+        ]
     } else {
         Vec::new()
     }
@@ -150,8 +160,10 @@ pub fn audio_args(executable: &Path) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
+    #[cfg(unix)]
     #[test]
     fn parses_youtube_music_json_lines() {
         let dir = tempfile::tempdir().unwrap();
