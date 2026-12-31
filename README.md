@@ -56,6 +56,41 @@ NixoMusic ordena las canciones que ya están en tu computadora y te deja moverte
 
 <div align="center">
 
+## 🚀 Cómo ejecutar
+
+### Desde el código fuente
+
+```bash
+cargo run --release --features innertube
+```
+
+### Binario compilado
+
+```bash
+cargo build --release --features innertube
+./target/release/nixomusic
+```
+
+### Opciones de línea de comandos
+
+```bash
+nixomusic [OPTIONS] [COMMAND]
+
+Comandos disponibles:
+  play /ruta/archivo.mp3      - Reproduce un archivo local
+  scan /ruta/directorio       - Escanea directorios y actualiza la BD
+  list                        - Lista pistas del catálogo
+  info [id o ruta]            - Muestra detalles de una pista
+  audit [ruta]                - Audita tags faltantes y duplicados
+  config show                 - Muestra la configuración actual
+  metadata search --provider Youtube "Artista"  - Consulta proveedores online
+
+Opciones globales:
+  --format human|json|jsonl   (default: human)
+  -v, --verbose               - Modo verboso
+  --quiet                     - Modo silencioso
+```
+
 **Abrilo en tu terminal y tu música aparece.**
 
 *Proyecto independiente de código abierto · Licencia GPL-3.0*
