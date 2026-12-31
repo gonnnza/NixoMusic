@@ -207,8 +207,8 @@ struct InfoOutput<'a> {
     format: Option<&'a nixomusic_catalog::FormatInfo>,
 }
 
-pub fn print_info(format: OutputFormat, detail: &TrackDetail) -> Result<(), serde_json::Error> {
-    let output = InfoOutput {
+pub(crate) fn info_document(detail: &TrackDetail) -> impl Serialize + '_ {
+    InfoOutput {
         summary: &detail.summary,
         album_artist: detail.album_artist.as_ref(),
         track_number: detail.track_number,
@@ -220,7 +220,11 @@ pub fn print_info(format: OutputFormat, detail: &TrackDetail) -> Result<(), serd
         artwork_path: detail.artwork_path.as_ref(),
         fingerprint: &detail.fingerprint,
         format: detail.format.as_ref(),
-    };
+    }
+}
+
+pub fn print_info(format: OutputFormat, detail: &TrackDetail) -> Result<(), serde_json::Error> {
+    let output = info_document(detail);
     match format {
         OutputFormat::Human => {
             println!("Title:    {}", detail.summary.title);

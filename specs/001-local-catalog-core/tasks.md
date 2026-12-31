@@ -123,14 +123,14 @@ description: "Task list for NixoMusic 001-local-catalog-core"
 
 ### Tests for User Story 4 (TDD: deben fallar primero)
 
-- [ ] T033 [P] [US4] Test de integración en `crates/cli/tests/tui_fallback.rs`: sin TTY o `NO_COLOR=1` imprime ayuda y sale `0` (US4.2, `contracts/tui.md`)
-- [ ] T034 [P] [US4] Test de paridad en `crates/cli/src/tui/state.rs`: el `Details` producido por `get_track_info` contiene exactamente los campos de `info <id> --format json` (US4.1, FR-007)
+- [x] T033 [P] [US4] Test de integración en `crates/cli/tests/tui_fallback.rs` y prueba del selector en `crates/cli/src/tui/mod.rs`: sin TTY o `NO_COLOR=1` imprime ayuda y sale `0` (US4.2, `contracts/tui.md`)
+- [x] T034 [P] [US4] Test de paridad en `crates/cli/src/tui/state.rs`: el `Details` producido por `get_track_info` contiene exactamente los campos de `info <id> --format json` (US4.1, FR-007)
 
 ### Implementation for User Story 4
 
-- [ ] T035 [US4] Implementar `crates/cli/src/tui/state.rs` y `events.rs` sobre `ratatui 0.30.2` + `crossterm 0.29.0` + `tokio::EventStream`, sin SQL ni `lofty` directos (FR-007, `contracts/tui.md`, R-006)
-- [ ] T036 [US4] Implementar `crates/cli/src/tui/views.rs` (vistas *Library* y *Details*, atajos `/`, `Enter`, `Esc`, `r`, `q`, tick 60 ms) y conexión del arranque en `crates/cli/src/main.rs` (US4, `contracts/tui.md`)
-- [ ] T037 [US4] Ejecutar escaneo en `tokio::task::spawn_blocking` y cerrar `CatalogDb` limpiamente al salir (`contracts/tui.md`, Principio IV)
+- [x] T035 [US4] Implementar `crates/cli/src/tui/state.rs` y `crates/cli/src/tui/mod.rs` sobre `ratatui 0.30.2`, `crossterm::event::EventStream` y Tokio, sin SQL ni `lofty` directos (FR-007, `contracts/tui.md`, R-006)
+- [x] T036 [US4] Implementar `crates/cli/src/tui/views.rs` (vistas *Library* y *Details*, atajos `/`, `Enter`, `Esc`, `r`, `q`, tick 60 ms) y conexión del arranque en `crates/cli/src/main.rs` (US4, `contracts/tui.md`)
+- [x] T037 [US4] Ejecutar escaneo en `tokio::task::spawn_blocking` y cerrar `CatalogDb` limpiamente al salir (`contracts/tui.md`, Principio IV), en `crates/cli/src/tui/mod.rs`
 
 **Checkpoint**: US4 funcional; la TUI no duplica lógica del CLI.
 

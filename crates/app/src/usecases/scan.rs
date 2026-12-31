@@ -24,6 +24,16 @@ impl<'a> ScanUseCase<'a> {
     }
 
     pub fn run(&self, options: ScanOptions<'_>) -> Result<ScanStats, DomainError> {
+        self.run_with_progress(options, |_, _| true)
+    }
+
+    /// El observador recibe el número de archivos procesados y puede cancelar
+    /// el escaneo antes de escribir al catálogo.
+    pub fn run_with_progress(
+        &self,
+        options: ScanOptions<'_>,
+        progress: impl Fn(usize, usize) -> bool,
+    ) -> Result<ScanStats, DomainError> {
         let roots = if options.roots.is_empty() {
             &options.config.included_paths
         } else {
@@ -58,7 +68,16 @@ impl<'a> ScanUseCase<'a> {
         let mut errors = Vec::new();
         let mut claimed = HashSet::new();
 
-        for path in &discovered {
+        let total = discovered.len();
+        let check_progress = |processed| {
+            if progress(processed, total) {
+                Ok(())
+            } else {
+                Err(DomainError::StorageError("scan cancelled".into()))
+            }
+        };
+        for (processed, path) in discovered.iter().enumerate() {
+            check_progress(processed)?;
             let metadata = match self.provider.read(&TrackSource::LocalPath(path.clone())) {
                 Ok(m) => m,
                 Err(err) => {
@@ -139,6 +158,7 @@ impl<'a> ScanUseCase<'a> {
             scanned.push(candidate);
         }
 
+        check_progress(total)?;
         if options.dry_run {
             return Ok(ScanStats {
                 scanned: scanned.len(),

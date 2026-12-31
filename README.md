@@ -9,7 +9,7 @@ y desarrollada mediante [GitHub Spec Kit](https://github.com/github/spec-kit)
 > `core` (dominio puro + traits), `catalog` (SQLite WAL + migraciones
 > transaccionales propias), `io` (`lofty`, `walkdir`, `toml`) y esqueleto de
 > `app`/`cli`. Disponibles: `inspect`, `scan`, `list`, `info`, `audit` y
-> `config show|init`. La TUI todavía no está implementada.
+> `config show|init` y una TUI para navegar el catálogo local.
 > Nota técnica: se descartó `refinery` por conflicto `links = "sqlite3"` con
 > `rusqlite 0.44.0`; ver `specs/001-local-catalog-core/research.md` R-004.
 
@@ -80,7 +80,12 @@ cargo run -- list --artist "Artista" --format jsonl
 cargo run -- audit --fail-on-issues
 cargo run -- config init
 cargo run -- config show
+cargo run --
 ```
 
 `audit` revisa el catálogo local. `--fail-on-issues` devuelve código `1`
 si encuentra incidencias. `config init` no sobrescribe archivos existentes.
+
+En la TUI: `↑/↓` para navegar, `/` para filtrar por título, artista o álbum,
+`Enter` para ver detalles, `r` para reescanear las carpetas de `included_paths`
+y `q` para salir. Sin terminal interactiva o con `NO_COLOR=1`, se muestra la ayuda.

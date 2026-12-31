@@ -3,7 +3,7 @@
 Título: `NixoMusic` | Motor: `ratatui 0.30.2` + `crossterm 0.29.0` sobre `tokio`.
 
 ## Regla arquitectónica
-La TUI **solo** consume casos de uso de `nixomusic-app` (`list_tracks`, `get_track_info`, `scan_library`). No abre SQLite ni llama a `lofty` directamente (FR-007, Principio II). Los datos mostrados en *Details* son idénticos a `info <id> --format json`.
+La TUI consume `list_tracks`, `get_track_info` y `ScanUseCase` de `nixomusic-app`; la entrada de la aplicación configura sus adaptadores, sin consultas SQL ni llamadas a `lofty` en la UI (FR-007, Principio II). *Details* usa los mismos campos que `info <id> --format json`.
 
 ## Vistas de `001`
 | Vista | Contenido |
@@ -15,14 +15,14 @@ La TUI **solo** consume casos de uso de `nixomusic-app` (`list_tracks`, `get_tra
 | Tecla | Acción |
 |---|---|
 | `↑/↓`, `j/k` | Mover selección |
-| `/` | Modo filtro (escribe; `Esc` cancela, `Enter` aplica) |
+| `/` | Filtro por título, artista o álbum (`Esc` cancela, `Enter` aplica) |
 | `Enter` | Abrir *Details* de la pista seleccionada |
 | `Esc`, `Backspace` | Volver a `Library` |
 | `r` | Re-escaneo de las rutas configuradas (muestra progreso en barra) |
 | `q`, `Ctrl-C` | Salir limpiamente (cierra BD) |
 
 ## Fallback sin TTY / NO_COLOR
-Si `!std::io::stdout().is_terminal()` o `NO_COLOR=1`: imprimir ayuda de uso y salir con código `0` (US4.2). En `NO_COLOR` con TTY válido, la TUI se renderiza sin códigos de color.
+Si stdin o stdout no son terminales, o `NO_COLOR=1`, se muestra la ayuda y se sale con código `0` sin abrir el catálogo (US4.2).
 
 ## Estado y eventos
 ```text
@@ -31,4 +31,7 @@ EventStream (crossterm) ─┐
 Tick 60ms ───────────────┘        │
                                   └─> UseCases ─> Core ─> Catalog adapter
 ```
-El renderizado ocurre solo tras evento o tick; sin operaciones bloqueantes en el hilo de UI (el escaneo corre en `tokio::task::spawn_blocking`).
+Las consultas y el escaneo corren en `tokio::task::spawn_blocking`. Durante el
+descubrimiento inicial se muestra un estado indeterminado; luego la barra
+indica cuántos archivos se procesaron. Al salir se restaura el terminal y se
+solicita cancelar cualquier escaneo que aún no haya empezado a escribir.

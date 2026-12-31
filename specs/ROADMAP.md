@@ -16,7 +16,8 @@
 ## Estado de implementación (2026-12-31)
 
 - `001`: disponibles `inspect`, `scan`, `list`, `info`, `audit` y `config show|init`.
-  Pendientes: TUI y validación final de rendimiento.
+  Disponible también la TUI de biblioteca y detalles. Pendiente: validación
+  final, incluidos los objetivos de rendimiento.
 - `001` Phase 1 (Setup) y Phase 2 (Foundational) completadas y verificadas
   (`cargo test -p nixomusic-core -p nixomusic-catalog -p nixomusic-io`: 6/6 OK).
 - Cambio de diseño registrado en `research.md` R-004: migraciones propias en

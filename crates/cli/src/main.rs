@@ -3,8 +3,11 @@
 mod args;
 mod errors;
 mod output;
+mod tui;
 
-use clap::Parser;
+use std::io::IsTerminal;
+
+use clap::{CommandFactory, Parser};
 use nixomusic_app::usecases::audit::audit;
 use nixomusic_app::usecases::info::get_track_info;
 use nixomusic_app::usecases::inspect::InspectUseCase;
@@ -18,18 +21,30 @@ use tracing_subscriber::EnvFilter;
 use crate::args::{Cli, Commands, ConfigAction};
 
 #[tokio::main]
-async fn main() {
+async fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
     init_tracing(cli.verbose, cli.quiet);
 
-    let code = match dispatch(&cli) {
+    let result = if cli.command.is_none()
+        && tui::should_launch(
+            std::io::stdin().is_terminal(),
+            std::io::stdout().is_terminal(),
+            std::env::var_os("NO_COLOR").as_deref(),
+        ) {
+        tui::run(cli.config.clone(), cli.data_dir.clone())
+            .await
+            .map(|()| 0)
+    } else {
+        dispatch(&cli)
+    };
+    let code = match result {
         Ok(code) => code,
         Err(err) => {
             errors::report_error(cli.format, &err);
             err.exit_code()
         }
     };
-    std::process::exit(code);
+    std::process::ExitCode::from(code as u8)
 }
 
 fn dispatch(cli: &Cli) -> Result<i32, DomainError> {
@@ -147,9 +162,9 @@ fn dispatch(cli: &Cli) -> Result<i32, DomainError> {
             Ok(0)
         }
         None => {
-            // Hasta US4, sin subcomando se muestra la ayuda.
-            use clap::CommandFactory;
-            Cli::command().print_help().expect("print help");
+            Cli::command()
+                .print_help()
+                .map_err(|e| DomainError::StorageError(e.to_string()))?;
             println!();
             Ok(0)
         }
