@@ -8,15 +8,17 @@ La TUI consume `list_tracks`, `get_track_info` y `ScanUseCase` de `nixomusic-app
 ## Vistas de `001`
 | Vista | Contenido |
 |---|---|
-| `Library` | Lista filtrable de pistas del catálogo (título, artista, álbum, año, duración) |
+| `Library` | Navegador inspirado en rmpc: grupos, pistas y vista previa en pantallas ≥90 columnas; dos paneles desde 60 y uno en terminales más angostas. |
 | `Details` | Panel con los campos de `TrackMetadata` + `Format` + `missing_tags` |
 
 ## Atajos
 | Tecla | Acción |
 |---|---|
+| `1/2/3` | Cambiar entre pistas, artistas y álbumes |
+| `←/→`, `h/l` | Mover el foco entre grupos y pistas |
 | `↑/↓`, `j/k` | Mover selección |
 | `/` | Filtro por título, artista o álbum (`Esc` cancela, `Enter` aplica) |
-| `Enter` | Abrir *Details* de la pista seleccionada |
+| `Enter` | Desde grupos, enfocar las pistas; desde pistas, abrir *Details* |
 | `Esc`, `Backspace` | Volver a `Library` |
 | `r` | Re-escaneo de las rutas configuradas (muestra progreso en barra) |
 | `q`, `Ctrl-C` | Salir limpiamente (cierra BD) |

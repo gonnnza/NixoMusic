@@ -1,19 +1,22 @@
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout},
-    style::{Modifier, Style},
+    layout::{Constraint, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
     widgets::{Block, Borders, Gauge, List, ListItem, ListState, Paragraph, Wrap},
 };
 
-use super::state::{State, detail_fields};
+use super::state::{Browse, State, detail_fields};
 
 pub(super) fn draw(frame: &mut Frame<'_>, state: &State, progress: Option<(usize, usize)>) {
-    let [body, status, help] = Layout::vertical([
+    let [header, body, status, help] = Layout::vertical([
+        Constraint::Length(if frame.area().height >= 8 { 2 } else { 1 }),
         Constraint::Min(1),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
     .areas(frame.area());
+    draw_header(frame, header, state.browse);
     if let Some(detail) = &state.details {
         let text = match detail_fields(detail) {
             Ok(fields) => fields
@@ -30,49 +33,8 @@ pub(super) fn draw(frame: &mut Frame<'_>, state: &State, progress: Option<(usize
                 .scroll((state.details_offset, 0)),
             body,
         );
-    } else if state.visible.is_empty() {
-        frame.render_widget(Paragraph::new(if state.filter.is_empty() {
-            "Sin pistas. Usá `nixomusic scan <carpeta>` o configurá included_paths y presioná r."
-        } else {
-            "No hay pistas que coincidan con el filtro."
-        }).wrap(Wrap { trim: true }).block(Block::bordered().title(" NixoMusic · Biblioteca ")), body);
     } else {
-        let capacity = usize::from(body.height.saturating_sub(2)).max(1);
-        let selected = state.selected.unwrap_or_default();
-        let start = (selected / capacity) * capacity;
-        let items = state
-            .visible
-            .iter()
-            .skip(start)
-            .take(capacity)
-            .map(|&index| {
-                let track = &state.tracks[index];
-                ListItem::new(format!(
-                    "{} | {} | {} | {} | {}:{:02}",
-                    safe_text(&track.title),
-                    safe_text(&track.artists.join(", ")),
-                    safe_text(track.album.as_deref().unwrap_or("—")),
-                    track
-                        .year
-                        .map_or_else(|| "—".into(), |year| year.to_string()),
-                    track.duration_secs / 60,
-                    track.duration_secs % 60,
-                ))
-            })
-            .collect::<Vec<_>>();
-        let list = List::new(items)
-            .block(Block::default().borders(Borders::ALL).title(format!(
-                " NixoMusic · Biblioteca ({}/{}) ",
-                selected + 1,
-                state.visible.len()
-            )))
-            .highlight_symbol("> ")
-            .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
-        frame.render_stateful_widget(
-            list,
-            body,
-            &mut ListState::default().with_selected(Some(selected - start)),
-        );
+        draw_browser(frame, body, state);
     }
     if let Some(filter) = &state.draft {
         frame.render_widget(Paragraph::new(format!("/{}", safe_text(filter))), status);
@@ -96,13 +58,221 @@ pub(super) fn draw(frame: &mut Frame<'_>, state: &State, progress: Option<(usize
     } else if state.details.is_some() {
         "↑/↓ desplazar · Esc volver · q salir"
     } else {
-        "↑/↓ mover · / filtrar · Enter detalles · r reescanear · q salir"
+        "1–3 vistas · h/l panel · j/k mover · / filtrar · Enter · r escanear · q salir"
     };
-    frame.render_widget(Paragraph::new(hint), help);
+    frame.render_widget(
+        Paragraph::new(hint).style(Style::default().fg(Color::Gray)),
+        help,
+    );
+}
+
+fn draw_header(frame: &mut Frame<'_>, area: Rect, browse: Browse) {
+    let tabs = [
+        (Browse::Tracks, "1 Pistas"),
+        (Browse::Artists, "2 Artistas"),
+        (Browse::Albums, "3 Álbumes"),
+    ];
+    let mut spans = vec![Span::styled(
+        " NixoMusic  ",
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    )];
+    for (mode, label) in tabs {
+        let style = if mode == browse {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        spans.push(Span::styled(format!(" {label} "), style));
+        spans.push(Span::raw(" "));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn draw_browser(frame: &mut Frame<'_>, area: Rect, state: &State) {
+    if area.width >= 90 {
+        let [groups, tracks, preview] = Layout::horizontal([
+            Constraint::Percentage(24),
+            Constraint::Percentage(46),
+            Constraint::Percentage(30),
+        ])
+        .areas(area);
+        draw_groups(frame, groups, state);
+        draw_tracks(frame, tracks, state);
+        draw_preview(frame, preview, state);
+    } else if area.width >= 60 {
+        let [groups, tracks] =
+            Layout::horizontal([Constraint::Percentage(32), Constraint::Percentage(68)])
+                .areas(area);
+        draw_groups(frame, groups, state);
+        draw_tracks(frame, tracks, state);
+    } else if state.group_focused {
+        draw_groups(frame, area, state);
+    } else {
+        draw_tracks(frame, area, state);
+    }
+}
+
+fn panel(title: String, focused: bool) -> Block<'static> {
+    Block::default()
+        .borders(Borders::ALL)
+        .title(title)
+        .border_style(Style::default().fg(if focused {
+            Color::Cyan
+        } else {
+            Color::DarkGray
+        }))
+}
+
+fn draw_groups(frame: &mut Frame<'_>, area: Rect, state: &State) {
+    let capacity = usize::from(area.height.saturating_sub(2)).max(1);
+    let offset = (state.group / capacity) * capacity;
+    let items = std::iter::once("Todas las pistas")
+        .chain(state.groups.iter().map(|(_, name)| name.as_str()))
+        .skip(offset)
+        .take(capacity)
+        .map(|name| ListItem::new(safe_text(name)))
+        .collect::<Vec<_>>();
+    let list = List::new(items)
+        .block(panel(
+            format!(" {} ", state.browse.label()),
+            state.group_focused,
+        ))
+        .highlight_symbol("› ")
+        .highlight_style(
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        );
+    frame.render_stateful_widget(
+        list,
+        area,
+        &mut ListState::default().with_selected(Some(state.group - offset)),
+    );
+}
+
+fn draw_tracks(frame: &mut Frame<'_>, area: Rect, state: &State) {
+    let frame_block = panel(
+        format!(
+            " Pistas ({}/{}) ",
+            state.selected.map_or(0, |n| n + 1),
+            state.visible.len()
+        ),
+        !state.group_focused,
+    );
+    if state.visible.is_empty() {
+        frame.render_widget(
+            Paragraph::new(if state.filter.is_empty() {
+                "Sin pistas en esta vista. Para importar música, usá `nixomusic scan <carpeta>`."
+            } else {
+                "No hay pistas que coincidan con el filtro."
+            })
+            .wrap(Wrap { trim: true })
+            .block(frame_block),
+            area,
+        );
+    } else {
+        let capacity = usize::from(area.height.saturating_sub(2)).max(1);
+        let selected = state.selected.unwrap_or_default();
+        let start = (selected / capacity) * capacity;
+        let items = state
+            .visible
+            .iter()
+            .skip(start)
+            .take(capacity)
+            .map(|&index| {
+                let track = &state.tracks[index];
+                ListItem::new(format!(
+                    "{} · {}",
+                    safe_text(&track.title),
+                    safe_text(&track.artists.join(", ")),
+                ))
+            })
+            .collect::<Vec<_>>();
+        let list = List::new(items)
+            .block(frame_block)
+            .highlight_symbol("› ")
+            .highlight_style(Style::default().fg(Color::Cyan).add_modifier(
+                if state.group_focused {
+                    Modifier::BOLD
+                } else {
+                    Modifier::REVERSED
+                },
+            ));
+        frame.render_stateful_widget(
+            list,
+            area,
+            &mut ListState::default().with_selected(Some(selected - start)),
+        );
+    }
+}
+
+fn draw_preview(frame: &mut Frame<'_>, area: Rect, state: &State) {
+    let lines = state.selected_track().map_or_else(
+        || vec![Line::from("Sin pista seleccionada")],
+        |track| {
+            vec![
+                Line::styled(
+                    safe_text(&track.title),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Line::from(""),
+                Line::from(format!("Artista: {}", safe_text(&track.artists.join(", ")))),
+                Line::from(format!(
+                    "Álbum: {}",
+                    safe_text(track.album.as_deref().unwrap_or("—"))
+                )),
+                Line::from(format!(
+                    "Año: {}",
+                    track
+                        .year
+                        .map_or_else(|| "—".into(), |year| year.to_string())
+                )),
+                Line::from(format!(
+                    "Duración: {}:{:02}",
+                    track.duration_secs / 60,
+                    track.duration_secs % 60
+                )),
+            ]
+        },
+    );
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: true })
+            .block(panel(" Vista previa ".into(), false)),
+        area,
+    );
 }
 
 fn safe_text(text: &str) -> String {
     text.chars()
         .map(|ch| if ch.is_control() { ' ' } else { ch })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn preview_is_adaptive() {
+        for (width, preview) in [(100, true), (70, false), (42, false)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+            terminal
+                .draw(|frame| draw(frame, &State::default(), None))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let drawn: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+            assert!(drawn.contains("NixoMusic"));
+            assert!(drawn.contains("Pistas"));
+            assert_eq!(drawn.contains("Vista previa"), preview);
+        }
+    }
 }

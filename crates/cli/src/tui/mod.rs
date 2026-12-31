@@ -30,7 +30,7 @@ use nixomusic_io::{Config, LocalFileMetadataProvider};
 use ratatui::{Terminal, backend::CrosstermBackend};
 use tokio::task::{JoinHandle, spawn_blocking};
 
-use state::State;
+use state::{Browse, State};
 
 pub(crate) fn should_launch(stdin: bool, stdout: bool, no_color: Option<&OsStr>) -> bool {
     stdin && stdout && no_color != Some(OsStr::new("1"))
@@ -207,6 +207,14 @@ async fn event_loop(
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => state.move_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => state.move_selection(1),
+            KeyCode::Char('1') => state.set_browse(Browse::Tracks),
+            KeyCode::Char('2') => state.set_browse(Browse::Artists),
+            KeyCode::Char('3') => state.set_browse(Browse::Albums),
+            KeyCode::Left | KeyCode::Char('h') if state.browse != Browse::Tracks => {
+                state.group_focused = true;
+            }
+            KeyCode::Right | KeyCode::Char('l') => state.group_focused = false,
+            KeyCode::Enter if state.group_focused => state.group_focused = false,
             KeyCode::Char('/') => state.draft = Some(state.filter.clone()),
             KeyCode::Enter if job.is_none() => {
                 if let Some(track) = state.selected_track() {

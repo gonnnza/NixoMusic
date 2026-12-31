@@ -86,6 +86,10 @@ cargo run --
 `audit` revisa el catálogo local. `--fail-on-issues` devuelve código `1`
 si encuentra incidencias. `config init` no sobrescribe archivos existentes.
 
-En la TUI: `↑/↓` para navegar, `/` para filtrar por título, artista o álbum,
-`Enter` para ver detalles, `r` para reescanear las carpetas de `included_paths`
-y `q` para salir. Sin terminal interactiva o con `NO_COLOR=1`, se muestra la ayuda.
+La TUI se inspira en el navegador de [rmpc](https://github.com/mierak/rmpc):
+grupos, pistas y vista previa en tres columnas cuando hay espacio. Usá `1/2/3`
+para alternar entre pistas, artistas y álbumes; `h/l` o `←/→` para cambiar de
+panel; `j/k` o `↑/↓` para moverte; `/` para filtrar y `Enter` para entrar al
+panel o abrir los detalles. `r` reescanea `included_paths` y `q` sale.
+Sin terminal interactiva o con `NO_COLOR=1`, se muestra la ayuda.
+La TUI usa el catálogo local; no requiere MPD ni reproduce audio.

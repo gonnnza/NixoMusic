@@ -1,5 +1,33 @@
+use std::collections::BTreeMap;
+
 use nixomusic_catalog::{TrackDetail, TrackSummary};
 use nixomusic_core::normalize_text;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Browse {
+    #[default]
+    Tracks,
+    Artists,
+    Albums,
+}
+
+impl Browse {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tracks => "Biblioteca",
+            Self::Artists => "Artistas",
+            Self::Albums => "Álbumes",
+        }
+    }
+
+    fn values(self, track: &TrackSummary) -> &[String] {
+        match self {
+            Self::Tracks => &[],
+            Self::Artists => &track.artists,
+            Self::Albums => track.album.as_slice(),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct State {
@@ -11,6 +39,10 @@ pub(super) struct State {
     pub details: Option<TrackDetail>,
     pub details_offset: u16,
     pub message: String,
+    pub browse: Browse,
+    pub groups: Vec<(String, String)>,
+    pub group: usize,
+    pub group_focused: bool,
 }
 
 impl State {
@@ -26,16 +58,66 @@ impl State {
     pub fn replace_tracks(&mut self, tracks: Vec<TrackSummary>) {
         let selected_id = self.selected_track().map(|track| track.id.clone());
         self.tracks = tracks;
+        self.rebuild_groups();
         self.apply_filter(selected_id.as_deref());
+    }
+
+    pub fn set_browse(&mut self, mode: Browse) {
+        self.browse = mode;
+        self.group = 0;
+        self.groups.clear();
+        self.group_focused = mode != Browse::Tracks;
+        self.rebuild_groups();
+        self.refilter();
+    }
+
+    fn rebuild_groups(&mut self) {
+        let previous = self
+            .group
+            .checked_sub(1)
+            .and_then(|index| self.groups.get(index))
+            .map(|(key, _)| key.clone());
+        let mut groups = BTreeMap::new();
+        for value in self
+            .tracks
+            .iter()
+            .flat_map(|track| self.browse.values(track))
+        {
+            if let Some(key) = normalize_text(value) {
+                groups.entry(key).or_insert_with(|| value.clone());
+            }
+        }
+        self.groups = groups.into_iter().collect();
+        self.group = previous
+            .and_then(|key| {
+                self.groups
+                    .iter()
+                    .position(|(candidate, _)| *candidate == key)
+            })
+            .map_or(0, |index| index + 1);
     }
 
     fn apply_filter(&mut self, selected_id: Option<&str>) {
         let query = normalize_text(&self.filter).unwrap_or_default();
+        let group_key = self
+            .group
+            .checked_sub(1)
+            .and_then(|index| self.groups.get(index))
+            .map(|(key, _)| key.as_str());
         self.visible = self
             .tracks
             .iter()
             .enumerate()
             .filter_map(|(index, track)| {
+                if let Some(key) = group_key
+                    && !self
+                        .browse
+                        .values(track)
+                        .iter()
+                        .any(|value| normalize_text(value).as_deref() == Some(key))
+                {
+                    return None;
+                }
                 let matches = query.is_empty()
                     || std::iter::once(track.title.as_str())
                         .chain(track.album.as_deref())
@@ -57,6 +139,17 @@ impl State {
     }
 
     pub fn move_selection(&mut self, delta: isize) {
+        if self.group_focused {
+            let next = self
+                .group
+                .saturating_add_signed(delta)
+                .min(self.groups.len());
+            if next != self.group {
+                self.group = next;
+                self.refilter();
+            }
+            return;
+        }
         if let Some(index) = &mut self.selected {
             *index = index
                 .saturating_add_signed(delta)
@@ -109,6 +202,31 @@ mod tests {
         state.refilter();
         state.move_selection(1);
         assert!(state.selected_track().is_none());
+    }
+
+    #[test]
+    fn grouped_navigation_composes_with_search_and_keeps_group_on_refresh() {
+        let mut state = State::default();
+        let mut other = track("b", "Otra", "Beto");
+        other.album = Some("Segundo".into());
+        let tracks = vec![track("a", "Canción", "Ana"), other];
+        state.replace_tracks(tracks.clone());
+        state.set_browse(Browse::Artists);
+        state.move_selection(2);
+        assert_eq!(state.selected_track().unwrap().id, "b");
+        state.replace_tracks(tracks);
+        assert_eq!(state.groups[state.group - 1].1, "Beto");
+        state.filter = "canción".into();
+        state.refilter();
+        assert!(state.selected_track().is_none());
+        state.set_browse(Browse::Albums);
+        let album = state
+            .groups
+            .iter()
+            .position(|(_, name)| name == "Álbum")
+            .unwrap();
+        state.move_selection((album + 1) as isize);
+        assert_eq!(state.selected_track().unwrap().id, "a");
     }
 
     #[test]
