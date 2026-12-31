@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 nixomusic-core.workspace = true
 nixomusic-catalog.workspace = true
-nixomusic-io = { workspace = true, features = ["playback"] }
+nixomusic-io = { workspace = true, features = ["playback", "online-metadata"] }
 nixomusic-app.workspace = true
 clap.workspace = true
 crossterm.workspace = true

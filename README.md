@@ -63,6 +63,8 @@ Dentro de OpenCode, los comandos instalados en `.opencode/commands/` permiten:
 **Contratos de `001`**: [`specs/001-local-catalog-core/contracts/`](specs/001-local-catalog-core/contracts/)
 **Ramas**: [`docs/BRANCHES.md`](docs/BRANCHES.md)
 
+El desarrollo activo vive en [`blood`](https://github.com/gonnnza/NixoMusic/tree/blood).
+
 ## Verificación local
 
 ```bash
@@ -105,3 +107,15 @@ y `s` detiene. La cola dura lo que dure la sesión.
 sin MPD ni catálogo; `Ctrl-C` lo interrumpe. En Linux, para compilar el
 binario se necesitan las cabeceras de ALSA (`libasound2-dev` en Debian/Ubuntu)
 y `pkg-config`.
+
+## Metadatos online
+
+```bash
+cargo run -- metadata search musicbrainz "Da Funk" --format json
+cargo run -- metadata search youtube "Da Funk" --format json
+cargo run -- metadata match musicbrainz ID_LOCAL --format json
+```
+
+YouTube requiere `NIXOMUSIC_YOUTUBE_API_KEY` en el entorno. No guardes la
+clave en el repositorio. Las consultas son explícitas: `match` solo sugiere
+una coincidencia, sin cambiar el catálogo ni los archivos.

@@ -1,18 +1,15 @@
 # Estrategia de ramas — NixoMusic
 
-Orden acordado (2026-12-31): **todo a `main` → rama `migracion` → merge de `blood`**.
+`blood` es la rama principal. Todo desarrollo nuevo, documentación y pull
+requests deben apuntar a `blood`.
 
 | Rama | Rol | Estado |
 |------|-----|--------|
-| `main` | Línea principal: specs, documentación y avances verificados | Contiene Phase 1 + Phase 2 de `001` |
-| `migracion` | Rama de trabajo para la migración/refactorización del proyecto | Creada desde `main`, recibe `blood` |
-| `blood` | Rama de integración con ajustes de documentación y trazabilidad de ramas | Mergeada en `migracion` y `main` |
+| `blood` | Línea principal y destino de CI | Activa |
+| `main` | Historial anterior a la migración | Conservada, sin nuevos pushes de trabajo |
+| `migracion` | Historial de integración anterior | Conservada, sin nuevos pushes de trabajo |
 
-## Flujo de merges
-
-```text
-main ──▶ migracion ──▶ blood ──(merge --no-ff)──▶ migracion ──(merge --no-ff)──▶ main
-```
+No se sincronizan los cambios de `blood` de vuelta a las ramas históricas.
 
 ## Convención de commits
 
@@ -21,4 +18,4 @@ main ──▶ migracion ──▶ blood ──(merge --no-ff)──▶ migracio
 - `merge: ...`: merges `--no-ff` entre ramas de integración.
 
 Cada fase completada se verifica con `cargo test`, `cargo fmt --check` y
-`cargo clippy --all-targets -D warnings` antes de hacer push (Constitución III y CI).
+`cargo clippy --workspace --all-targets -- -D warnings` antes de hacer push.

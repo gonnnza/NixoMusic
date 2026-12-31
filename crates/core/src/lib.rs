@@ -3,6 +3,7 @@
 pub mod identity;
 pub mod model;
 pub mod normalize;
+pub mod online_metadata;
 pub mod ports;
 pub mod queue;
 

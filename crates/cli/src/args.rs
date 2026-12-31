@@ -9,6 +9,12 @@ pub enum OutputFormat {
     Jsonl,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum RemoteProvider {
+    Musicbrainz,
+    Youtube,
+}
+
 #[derive(Debug, Parser)]
 #[command(name = "nixomusic", version, about = "Suite de música para PC en Rust")]
 pub struct Cli {
@@ -82,6 +88,30 @@ pub enum Commands {
     Config {
         #[command(subcommand)]
         action: ConfigAction,
+    },
+
+    /// Consulta explícitamente un proveedor online sin modificar la biblioteca
+    Metadata {
+        #[command(subcommand)]
+        action: MetadataAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MetadataAction {
+    Search {
+        #[arg(value_enum)]
+        provider: RemoteProvider,
+        query: String,
+        #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u8).range(1..=25))]
+        limit: u8,
+    },
+    Match {
+        #[arg(value_enum)]
+        provider: RemoteProvider,
+        id_or_path: String,
+        #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u8).range(1..=25))]
+        limit: u8,
     },
 }
 

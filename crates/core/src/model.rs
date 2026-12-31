@@ -66,6 +66,11 @@ pub enum DomainError {
     ConfigError(String),
     #[error("database schema version is newer than this binary; upgrade NixoMusic")]
     DbVersionAhead,
+    #[error("{provider}: {message}")]
+    ProviderError {
+        provider: &'static str,
+        message: &'static str,
+    },
 }
 
 impl DomainError {
@@ -76,6 +81,7 @@ impl DomainError {
             Self::StorageError(_) => "STORAGE_ERROR",
             Self::ConfigError(_) => "CONFIG_INVALID",
             Self::DbVersionAhead => "DB_VERSION_AHEAD",
+            Self::ProviderError { .. } => "PROVIDER_ERROR",
         }
     }
 
@@ -84,6 +90,7 @@ impl DomainError {
             Self::ReadError { .. } | Self::ParseError { .. } | Self::StorageError(_) => 3,
             Self::ConfigError(_) => 2,
             Self::DbVersionAhead => 4,
+            Self::ProviderError { .. } => 5,
         }
     }
 

@@ -3,6 +3,7 @@
 mod args;
 mod errors;
 mod output;
+mod remote;
 mod tui;
 
 use std::io::IsTerminal;
@@ -27,8 +28,13 @@ async fn main() -> std::process::ExitCode {
         init_tracing(cli.verbose, cli.quiet);
     }
 
+    let format = cli.format;
     let result = if let Some(Commands::Play { path }) = &cli.command {
         play(path).await
+    } else if matches!(&cli.command, Some(Commands::Metadata { .. })) {
+        tokio::task::spawn_blocking(move || dispatch(&cli))
+            .await
+            .unwrap_or_else(|err| Err(DomainError::StorageError(err.to_string())))
     } else if cli.command.is_none()
         && tui::should_launch(
             std::io::stdin().is_terminal(),
@@ -45,7 +51,7 @@ async fn main() -> std::process::ExitCode {
     let code = match result {
         Ok(code) => code,
         Err(err) => {
-            errors::report_error(cli.format, &err);
+            errors::report_error(format, &err);
             err.exit_code()
         }
     };
@@ -128,6 +134,7 @@ fn dispatch(cli: &Cli) -> Result<i32, DomainError> {
             }
             Ok(0)
         }
+        Some(Commands::Metadata { action }) => remote::dispatch(cli, action),
         Some(command) => {
             let config = Config::load(cli.config.as_deref())?;
             let db_path = config.database_path(cli.data_dir.as_deref())?;
@@ -185,7 +192,10 @@ fn dispatch(cli: &Cli) -> Result<i32, DomainError> {
                     output::print_audit(cli.format, &report).map_err(output_error)?;
                     return Ok(i32::from(*fail_on_issues && !report.issues.is_empty()));
                 }
-                Commands::Inspect { .. } | Commands::Config { .. } | Commands::Play { .. } => {
+                Commands::Inspect { .. }
+                | Commands::Config { .. }
+                | Commands::Play { .. }
+                | Commands::Metadata { .. } => {
                     unreachable!("handled above")
                 }
             }

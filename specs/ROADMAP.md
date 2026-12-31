@@ -8,7 +8,7 @@
 |------|--------|--------------------------------------|--------|
 | `001-local-catalog-core` | Catálogo local + CLI + TUI | `LocalSongScanner`, `LocalAudioMetadataReader`, `song.db` | Validación final |
 | [`007-local-playback`](007-local-playback/spec.md) | Reproductor integrado, cola y controles | Reproductor y cola | Implementado; pendiente validar salida física y ejecución en macOS/Windows |
-| `002-provider-metadata` | Metadatos online mediante MusicBrainz y YouTube Data API | `LocalMetadataRepository`, `MediaInfoRepository` | Planificada |
+| [`002-provider-metadata`](002-provider-metadata/spec.md) | Metadatos online mediante MusicBrainz y YouTube Data API | `LocalMetadataRepository`, `MediaInfoRepository` | Búsqueda y sugerencias disponibles; sin escritura de metadatos remotos |
 | `003-offline-downloads` | Cola offline y descargas reanudables desde fuentes autorizadas | `DownloadUtil`, `ExoDownloadService`, `FormatEntity` | Planificada |
 | `004-external-downloader` | Adaptador seguro a descargador externo (`yt-dlp`, etc.) | `openExternalDownloader` | Planificada |
 | `005-plugin-modules` | Módulos de proveedor WASM aislados | Módulos `.arch` | Planificada |
@@ -27,8 +27,8 @@
 
 ## Ramas
 
-`main` (baseline + avances) · `migracion` (rama de trabajo de migración) ·
-`blood` (integrada vía merge en `migracion` y `main`). Ver `docs/BRANCHES.md`.
+`blood` es la rama principal para desarrollo, CI y nuevas entregas.
+`main` y `migracion` se conservan como historial. Ver `docs/BRANCHES.md`.
 
 ## Decisiones de alcance (2026-12-31)
 

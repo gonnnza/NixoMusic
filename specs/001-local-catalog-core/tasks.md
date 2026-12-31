@@ -221,4 +221,4 @@ US1 → US2 → US3 → US4 → US5 → Polish; cada fase entrega valor sin romp
 - `[P]` = archivos distintos y sin dependencias entre sí.
 - `[Story]` traza cada tarea a `spec.md`.
 - Cada tarea de implementación cita explícitamente `data-model.md` y los campos `Entity.field` restringidos que materializa.
-- Commit después de cada tarea o grupo lógico; push incremental a `origin/main`.
+- Commit después de cada tarea o grupo lógico; push incremental a `origin/blood`.

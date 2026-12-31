@@ -2,6 +2,8 @@
 
 pub mod config;
 pub mod local_metadata;
+#[cfg(feature = "online-metadata")]
+pub mod online_metadata;
 #[cfg(feature = "playback")]
 pub mod playback;
 pub mod scanner;

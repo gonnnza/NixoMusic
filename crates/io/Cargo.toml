@@ -10,10 +10,13 @@ repository.workspace = true
 nixomusic-core.workspace = true
 dirs.workspace = true
 lofty.workspace = true
+reqwest = { workspace = true, optional = true }
 rodio = { workspace = true, optional = true }
 serde.workspace = true
+serde_json = { workspace = true, optional = true }
 toml.workspace = true
 walkdir.workspace = true
 
 [features]
 playback = ["dep:rodio"]
+online-metadata = ["dep:reqwest", "dep:serde_json"]
