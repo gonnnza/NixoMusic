@@ -12,6 +12,7 @@ pub struct Config {
     pub excluded_paths: Vec<PathBuf>,
     pub min_duration_secs: u32,
     pub data_dir: Option<PathBuf>,
+    pub external_downloader: Option<PathBuf>,
 }
 
 impl Config {
@@ -77,7 +78,12 @@ impl Config {
     }
 
     pub fn database_path(&self, data_dir_override: Option<&Path>) -> Result<PathBuf, DomainError> {
-        let dir = data_dir_override
+        self.data_directory(data_dir_override)
+            .map(|dir| dir.join("catalog.db"))
+    }
+
+    pub fn data_directory(&self, data_dir_override: Option<&Path>) -> Result<PathBuf, DomainError> {
+        data_dir_override
             .map(PathBuf::from)
             .or_else(|| self.data_dir.clone())
             .or_else(Self::default_data_dir)
@@ -85,8 +91,7 @@ impl Config {
                 DomainError::ConfigError(
                     "cannot determine data directory; pass --data-dir".to_string(),
                 )
-            })?;
-        Ok(dir.join("catalog.db"))
+            })
     }
 
     pub fn is_excluded(&self, path: &Path) -> bool {

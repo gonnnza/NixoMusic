@@ -1,11 +1,15 @@
 #![forbid(unsafe_code)]
 
 pub mod config;
+#[cfg(feature = "downloads")]
+pub mod downloads;
 pub mod local_metadata;
 #[cfg(feature = "online-metadata")]
 pub mod online_metadata;
 #[cfg(feature = "playback")]
 pub mod playback;
+#[cfg(feature = "plugins")]
+pub mod plugins;
 pub mod scanner;
 
 pub use config::Config;

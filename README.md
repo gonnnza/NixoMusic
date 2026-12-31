@@ -119,3 +119,30 @@ cargo run -- metadata match musicbrainz ID_LOCAL --format json
 YouTube requiere `NIXOMUSIC_YOUTUBE_API_KEY` en el entorno. No guardes la
 clave en el repositorio. Las consultas son explícitas: `match` solo sugiere
 una coincidencia, sin cambiar el catálogo ni los archivos.
+
+## Descargas offline
+
+```bash
+cargo run -- download add https://ejemplo.org/cancion.flac --name cancion.flac
+cargo run -- download resume 1
+cargo run -- download pause 1
+cargo run -- download list
+cargo run -- download tag 1 --title "Canción" --artist "Artista"
+```
+
+Usá URLs directas de fuentes que permitan la descarga. La TUI abre la cola
+con `5`, añade con `a`, reanuda con `r` y pausa con `x`. Con `6` ves los
+ajustes efectivos sin mostrar secretos. Los archivos terminados se pueden
+reproducir con `Enter`. Para delegar a una aplicación que acepte `-- URL`,
+configurá `external_downloader` y usá `download external URL`.
+
+## Módulos WASM
+
+```bash
+cargo run -- plugin install mi-proveedor proveedor.wasm
+cargo run -- plugin search mi-proveedor "consulta" --format json
+cargo run -- plugin list
+```
+
+El [ABI de módulos](specs/005-plugin-modules/spec.md) no permite importaciones
+del host ni acceso directo a archivos, red o credenciales.

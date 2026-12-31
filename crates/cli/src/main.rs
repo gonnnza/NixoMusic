@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
 mod args;
+mod downloads;
 mod errors;
 mod output;
+mod plugins;
 mod remote;
 mod tui;
 
@@ -31,7 +33,10 @@ async fn main() -> std::process::ExitCode {
     let format = cli.format;
     let result = if let Some(Commands::Play { path }) = &cli.command {
         play(path).await
-    } else if matches!(&cli.command, Some(Commands::Metadata { .. })) {
+    } else if matches!(
+        &cli.command,
+        Some(Commands::Metadata { .. } | Commands::Download { .. } | Commands::Plugin { .. })
+    ) {
         tokio::task::spawn_blocking(move || dispatch(&cli))
             .await
             .unwrap_or_else(|err| Err(DomainError::StorageError(err.to_string())))
@@ -110,6 +115,7 @@ fn dispatch(cli: &Cli) -> Result<i32, DomainError> {
                             "excluded_paths": config.excluded_paths,
                             "min_duration_secs": config.min_duration_secs,
                             "data_dir": config.data_dir,
+                            "external_downloader": config.external_downloader,
                         }),
                     )
                     .map_err(output_error)?;
@@ -135,6 +141,8 @@ fn dispatch(cli: &Cli) -> Result<i32, DomainError> {
             Ok(0)
         }
         Some(Commands::Metadata { action }) => remote::dispatch(cli, action),
+        Some(Commands::Download { action }) => downloads::dispatch(cli, action),
+        Some(Commands::Plugin { action }) => plugins::dispatch(cli, action),
         Some(command) => {
             let config = Config::load(cli.config.as_deref())?;
             let db_path = config.database_path(cli.data_dir.as_deref())?;
@@ -195,7 +203,9 @@ fn dispatch(cli: &Cli) -> Result<i32, DomainError> {
                 Commands::Inspect { .. }
                 | Commands::Config { .. }
                 | Commands::Play { .. }
-                | Commands::Metadata { .. } => {
+                | Commands::Metadata { .. }
+                | Commands::Download { .. }
+                | Commands::Plugin { .. } => {
                     unreachable!("handled above")
                 }
             }

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use nixomusic_app::playback::Snapshot;
-use nixomusic_catalog::{TrackDetail, TrackSummary};
+use nixomusic_catalog::{TrackDetail, TrackSummary, downloads::Download};
 use nixomusic_core::normalize_text;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -10,6 +10,20 @@ pub(super) enum Browse {
     Tracks,
     Artists,
     Albums,
+}
+
+pub(super) enum DownloadDraft {
+    Url(String),
+    Name { url: String, name: String },
+}
+
+impl DownloadDraft {
+    pub fn text_mut(&mut self) -> &mut String {
+        match self {
+            Self::Url(text) => text,
+            Self::Name { name, .. } => name,
+        }
+    }
 }
 
 impl Browse {
@@ -47,6 +61,12 @@ pub(super) struct State {
     pub playback: Snapshot,
     pub queue_open: bool,
     pub queue_selection: usize,
+    pub downloads_open: bool,
+    pub downloads: Vec<Download>,
+    pub download_selection: usize,
+    pub download_draft: Option<DownloadDraft>,
+    pub settings_open: bool,
+    pub settings: Vec<(String, String)>,
 }
 
 impl State {
@@ -68,6 +88,8 @@ impl State {
 
     pub fn set_browse(&mut self, mode: Browse) {
         self.queue_open = false;
+        self.downloads_open = false;
+        self.settings_open = false;
         self.browse = mode;
         self.group = 0;
         self.groups.clear();

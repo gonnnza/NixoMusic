@@ -9,10 +9,10 @@
 | `001-local-catalog-core` | Catálogo local + CLI + TUI | `LocalSongScanner`, `LocalAudioMetadataReader`, `song.db` | Validación final |
 | [`007-local-playback`](007-local-playback/spec.md) | Reproductor integrado, cola y controles | Reproductor y cola | Implementado; pendiente validar salida física y ejecución en macOS/Windows |
 | [`002-provider-metadata`](002-provider-metadata/spec.md) | Metadatos online mediante MusicBrainz y YouTube Data API | `LocalMetadataRepository`, `MediaInfoRepository` | Búsqueda y sugerencias disponibles; sin escritura de metadatos remotos |
-| `003-offline-downloads` | Cola offline y descargas reanudables desde fuentes autorizadas | `DownloadUtil`, `ExoDownloadService`, `FormatEntity` | Planificada |
-| `004-external-downloader` | Adaptador seguro a descargador externo (`yt-dlp`, etc.) | `openExternalDownloader` | Planificada |
-| `005-plugin-modules` | Módulos de proveedor WASM aislados | Módulos `.arch` | Planificada |
-| `006-tui-complete` | TUI completa (biblioteca, detalles, descargas, ajustes) | UI Jetpack Compose | Planificada |
+| [`003-offline-downloads`](003-offline-downloads/spec.md) | Cola offline y descargas reanudables desde fuentes autorizadas | `DownloadUtil`, `ExoDownloadService`, `FormatEntity` | Implementado; reanudación y tags probados con datos locales |
+| [`004-external-downloader`](004-external-downloader/spec.md) | Adaptador a descargador externo de confianza | `openExternalDownloader` | Implementado |
+| [`005-plugin-modules`](005-plugin-modules/spec.md) | Módulos de proveedor WASM aislados | Módulos `.arch` | Implementado, ABI propio |
+| [`006-tui-complete`](006-tui-complete/spec.md) | TUI de biblioteca, reproducción, descargas y ajustes | UI Jetpack Compose | Implementada |
 
 ## Estado de implementación (2026-12-31)
 

@@ -28,13 +28,16 @@ use nixomusic_app::{
         scan::{ScanOptions, ScanUseCase},
     },
 };
-use nixomusic_catalog::{CatalogDb, ScanStats, TrackDetail, TrackFilter, TrackSummary};
+use nixomusic_catalog::{
+    CatalogDb, ScanStats, TrackDetail, TrackFilter, TrackSummary,
+    downloads::{Download, DownloadIndex},
+};
 use nixomusic_core::{DomainError, queue::QueueEntry};
 use nixomusic_io::{Config, LocalFileMetadataProvider};
 use ratatui::{Terminal, backend::CrosstermBackend};
 use tokio::task::{JoinHandle, spawn_blocking};
 
-use state::{Browse, State};
+use state::{Browse, DownloadDraft, State};
 
 pub(crate) fn should_launch(stdin: bool, stdout: bool, no_color: Option<&OsStr>) -> bool {
     stdin && stdout && no_color != Some(OsStr::new("1"))
@@ -68,6 +71,7 @@ struct ScanProgress {
 enum ResultView {
     Library(Vec<TrackSummary>, Option<ScanStats>),
     Details(Option<Box<TrackDetail>>),
+    Downloads(Vec<Download>),
 }
 
 type Job = JoinHandle<Result<ResultView, DomainError>>;
@@ -80,16 +84,23 @@ pub(crate) async fn run(
     config_path: Option<PathBuf>,
     data_dir: Option<PathBuf>,
 ) -> Result<(), DomainError> {
-    let (config, db) = spawn_blocking(move || {
+    let (config, db, download_root) = spawn_blocking(move || {
         let config = Config::load(config_path.as_deref())?;
         let db_path = config.database_path(data_dir.as_deref())?;
-        Ok::<_, DomainError>((Arc::new(config), Arc::new(CatalogDb::open(&db_path)?)))
+        let download_root = config
+            .data_directory(data_dir.as_deref())?
+            .join("downloads");
+        Ok::<_, DomainError>((
+            Arc::new(config),
+            Arc::new(CatalogDb::open(&db_path)?),
+            download_root,
+        ))
     })
     .await
     .map_err(ui_error)??;
     let screen = Screen::enter().map_err(ui_error)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout())).map_err(ui_error)?;
-    let result = event_loop(&mut terminal, config, db).await;
+    let result = event_loop(&mut terminal, config, db, download_root).await;
     drop(terminal);
     drop(screen);
     result
@@ -99,9 +110,54 @@ async fn event_loop(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     config: Arc<Config>,
     db: Arc<CatalogDb>,
+    download_root: PathBuf,
 ) -> Result<(), DomainError> {
     let mut state = State {
         message: "Cargando catálogo…".into(),
+        settings: vec![
+            ("Catálogo".into(), db.path().display().to_string()),
+            ("Descargas".into(), download_root.display().to_string()),
+            (
+                "Duración mínima".into(),
+                format!("{} s", config.min_duration_secs),
+            ),
+            (
+                "Carpetas incluidas".into(),
+                config
+                    .included_paths
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            (
+                "Carpetas excluidas".into(),
+                config
+                    .excluded_paths
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            (
+                "Descargador externo".into(),
+                config
+                    .external_downloader
+                    .as_ref()
+                    .map_or("Sin configurar".into(), |p| p.display().to_string()),
+            ),
+            (
+                "Clave YouTube".into(),
+                if std::env::var_os("NIXOMUSIC_YOUTUBE_API_KEY")
+                    .is_some_and(|value| !value.is_empty())
+                {
+                    "Configurada"
+                } else {
+                    "Sin configurar"
+                }
+                .into(),
+            ),
+        ],
         ..State::default()
     };
     let initial_db = Arc::clone(&db);
@@ -113,6 +169,11 @@ async fn event_loop(
     let mut tick = tokio::time::interval(Duration::from_millis(60));
     let mut audio = audio::AudioWorker::start().map_err(ui_error)?;
     let mut audio_connected = true;
+    let mut started_download: Option<(
+        i64,
+        tokio::sync::oneshot::Receiver<Result<Download, DomainError>>,
+    )> = None;
+    let mut refresh_downloads = tokio::time::interval(Duration::from_millis(500));
     let mut dirty = true;
     let result = loop {
         if job.as_ref().is_some_and(JoinHandle::is_finished) {
@@ -139,9 +200,33 @@ async fn event_loop(
                 Ok(ResultView::Details(None)) => {
                     state.message = "La pista ya no está en el catálogo.".into()
                 }
+                Ok(ResultView::Downloads(downloads)) => {
+                    state.download_selection = state
+                        .download_selection
+                        .min(downloads.len().saturating_sub(1));
+                    state.downloads = downloads;
+                }
                 Err(error) => state.message = error.to_string(),
             }
             dirty = true;
+        }
+        if let Some((_, receiver)) = &mut started_download {
+            match receiver.try_recv() {
+                Ok(result) => {
+                    state.message = match result {
+                        Ok(download) => format!("Descarga {}: {}", download.id, download.state),
+                        Err(error) => error.to_string(),
+                    };
+                    started_download = None;
+                    dirty = true;
+                }
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                    started_download = None;
+                    state.message = "El proceso de descarga se cerró.".into();
+                    dirty = true;
+                }
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+            }
         }
         if dirty {
             let counts = progress
@@ -174,6 +259,12 @@ async fn event_loop(
                 dirty = progress.is_some();
                 continue;
             }
+            _ = refresh_downloads.tick() => {
+                if state.downloads_open && job.is_none() {
+                    job = Some(read_downloads(download_root.clone()));
+                }
+                continue;
+            }
         };
         let Some(event) = event else {
             break Ok(());
@@ -191,6 +282,50 @@ async fn event_loop(
             break Ok(());
         }
         dirty = true;
+        if let Some(draft) = &mut state.download_draft {
+            match key.code {
+                KeyCode::Esc => state.download_draft = None,
+                KeyCode::Backspace => {
+                    draft.text_mut().pop();
+                }
+                KeyCode::Char(ch)
+                    if !ch.is_control() && !key.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
+                    if draft.text_mut().len() < 4096 {
+                        draft.text_mut().push(ch);
+                    }
+                }
+                KeyCode::Enter => match state.download_draft.take().unwrap() {
+                    DownloadDraft::Url(raw) => {
+                        match nixomusic_io::downloads::validate_source(raw.trim()) {
+                            Ok(url) => {
+                                state.download_draft = Some(DownloadDraft::Name {
+                                    url: url.to_string(),
+                                    name: String::new(),
+                                })
+                            }
+                            Err(error) => state.message = error.to_string(),
+                        }
+                    }
+                    DownloadDraft::Name { url, name } => {
+                        if job.is_some() {
+                            state.download_draft = Some(DownloadDraft::Name { url, name });
+                        } else if let Err(error) = nixomusic_io::downloads::validate_name(&name) {
+                            state.message = error.to_string();
+                        } else {
+                            let root = download_root.clone();
+                            job = Some(spawn_blocking(move || {
+                                let index = DownloadIndex::open(&root)?;
+                                index.enqueue(&name, &url)?;
+                                Ok(ResultView::Downloads(index.list()?))
+                            }));
+                        }
+                    }
+                },
+                _ => {}
+            }
+            continue;
+        }
         if let Some(draft) = &mut state.draft {
             match key.code {
                 KeyCode::Esc => state.draft = None,
@@ -221,7 +356,86 @@ async fn event_loop(
         }
         if key.code == KeyCode::Char('4') {
             state.details = None;
+            state.downloads_open = false;
+            state.settings_open = false;
             state.queue_open = !state.queue_open;
+            continue;
+        }
+        if key.code == KeyCode::Char('5') {
+            state.details = None;
+            state.queue_open = false;
+            state.settings_open = false;
+            state.downloads_open = !state.downloads_open;
+            if state.downloads_open && job.is_none() {
+                job = Some(read_downloads(download_root.clone()));
+            }
+            continue;
+        }
+        if key.code == KeyCode::Char('6') {
+            state.details = None;
+            state.queue_open = false;
+            state.downloads_open = false;
+            state.settings_open = !state.settings_open;
+            continue;
+        }
+        if state.settings_open {
+            match key.code {
+                KeyCode::Esc | KeyCode::Backspace => state.settings_open = false,
+                KeyCode::Char('1') => state.set_browse(Browse::Tracks),
+                KeyCode::Char('2') => state.set_browse(Browse::Artists),
+                KeyCode::Char('3') => state.set_browse(Browse::Albums),
+                _ => {}
+            }
+            continue;
+        }
+        if state.downloads_open {
+            let selected = state.downloads.get(state.download_selection);
+            match key.code {
+                KeyCode::Esc | KeyCode::Backspace => state.downloads_open = false,
+                KeyCode::Char('1') => state.set_browse(Browse::Tracks),
+                KeyCode::Char('2') => state.set_browse(Browse::Artists),
+                KeyCode::Char('3') => state.set_browse(Browse::Albums),
+                KeyCode::Up | KeyCode::Char('k') => {
+                    state.download_selection = state.download_selection.saturating_sub(1)
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    state.download_selection =
+                        (state.download_selection + 1).min(state.downloads.len().saturating_sub(1))
+                }
+                KeyCode::Char('a') => {
+                    state.download_draft = Some(DownloadDraft::Url(String::new()))
+                }
+                KeyCode::Char('r') if started_download.is_none() => {
+                    if let Some(download) = selected.filter(|entry| entry.state != "complete") {
+                        match start_download(download_root.clone(), download.id) {
+                            Ok(receiver) => started_download = Some((download.id, receiver)),
+                            Err(error) => state.message = error.to_string(),
+                        }
+                    }
+                }
+                KeyCode::Char('x') if job.is_none() => {
+                    if let Some(download) = selected {
+                        let id = download.id;
+                        let root = download_root.clone();
+                        job = Some(spawn_blocking(move || {
+                            let index = DownloadIndex::open(&root)?;
+                            index.request_pause(id)?;
+                            Ok(ResultView::Downloads(index.list()?))
+                        }));
+                    }
+                }
+                KeyCode::Enter => {
+                    if let Some(download) = selected.filter(|entry| entry.state == "complete") {
+                        let path = crate::downloads::destination(&download_root, download);
+                        audio.send(Control::Play(QueueEntry {
+                            title: download.name.clone(),
+                            path,
+                            duration_secs: 0,
+                        }));
+                    }
+                }
+                _ => {}
+            }
             continue;
         }
         if state.queue_open {
@@ -308,7 +522,31 @@ async fn event_loop(
     if let Some(progress) = progress {
         progress.cancelled.store(true, Relaxed);
     }
+    if let Some((id, _)) = started_download {
+        // Persistir la intención de pausa incluso si la lectura HTTPS no respondió aún.
+        let _ =
+            spawn_blocking(move || DownloadIndex::open(&download_root)?.request_pause(id)).await;
+    }
     result
+}
+
+fn read_downloads(root: PathBuf) -> Job {
+    spawn_blocking(move || Ok(ResultView::Downloads(DownloadIndex::open(&root)?.list()?)))
+}
+
+fn start_download(
+    root: PathBuf,
+    id: i64,
+) -> std::io::Result<tokio::sync::oneshot::Receiver<Result<Download, DomainError>>> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("nixomusic-download".into())
+        .spawn(move || {
+            let result = DownloadIndex::open(&root)
+                .and_then(|index| crate::downloads::resume(&root, &index, id));
+            let _ = sender.send(result);
+        })?;
+    Ok(receiver)
 }
 
 fn playback_control(state: &State, key: KeyCode) -> Option<Control> {
@@ -325,7 +563,11 @@ fn playback_control(state: &State, key: KeyCode) -> Option<Control> {
         KeyCode::Enter | KeyCode::Char('p') if state.queue_open => {
             Some(Control::Select(state.queue_selection))
         }
-        KeyCode::Char(key @ ('a' | 'p')) if !state.group_focused || state.details.is_some() => {
+        KeyCode::Char(key @ ('a' | 'p'))
+            if !state.downloads_open
+                && !state.settings_open
+                && (!state.group_focused || state.details.is_some()) =>
+        {
             let track = state
                 .details
                 .as_ref()

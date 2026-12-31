@@ -95,6 +95,58 @@ pub enum Commands {
         #[command(subcommand)]
         action: MetadataAction,
     },
+
+    /// Gestiona descargas de audio desde URLs HTTPS directas y autorizadas
+    Download {
+        #[command(subcommand)]
+        action: DownloadAction,
+    },
+    /// Administra módulos WASM aislados
+    Plugin {
+        #[command(subcommand)]
+        action: PluginAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DownloadAction {
+    /// Guarda una descarga en cola sin acceder a la red
+    Add {
+        url: String,
+        #[arg(long)]
+        name: String,
+    },
+    List,
+    /// Ejecuta la descarga en primer plano o continúa un archivo parcial
+    Resume {
+        id: i64,
+    },
+    /// Solicita pausar la descarga, incluso desde otra terminal
+    Pause {
+        id: i64,
+    },
+    /// Abre la URL directa en el descargador externo configurado
+    External {
+        url: String,
+    },
+    /// Edita los tags de una descarga completa
+    Tag {
+        id: i64,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        artist: Option<String>,
+        #[arg(long)]
+        album: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PluginAction {
+    Install { id: String, path: PathBuf },
+    List,
+    Search { id: String, query: String },
+    Remove { id: String },
 }
 
 #[derive(Debug, Subcommand)]

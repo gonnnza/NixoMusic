@@ -7,7 +7,7 @@ use ratatui::{
     widgets::{Block, Borders, Gauge, List, ListItem, ListState, Paragraph, Wrap},
 };
 
-use super::state::{Browse, State, detail_fields};
+use super::state::{Browse, DownloadDraft, State, detail_fields};
 
 pub(super) fn draw(frame: &mut Frame<'_>, state: &State, progress: Option<(usize, usize)>) {
     let [header, body, status, help] = Layout::vertical([
@@ -18,7 +18,26 @@ pub(super) fn draw(frame: &mut Frame<'_>, state: &State, progress: Option<(usize
     ])
     .areas(frame.area());
     draw_header(frame, header, state);
-    if state.queue_open {
+    if state.settings_open {
+        let lines = state
+            .settings
+            .iter()
+            .map(|(key, value)| {
+                Line::from(vec![
+                    Span::styled(format!("{key}: "), Style::default().fg(Color::Cyan)),
+                    Span::raw(safe_text(value)),
+                ])
+            })
+            .collect::<Vec<_>>();
+        frame.render_widget(
+            Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .block(panel(" Ajustes efectivos ".into(), true)),
+            body,
+        );
+    } else if state.downloads_open {
+        draw_downloads(frame, body, state);
+    } else if state.queue_open {
         draw_queue(frame, body, state);
     } else if let Some(detail) = &state.details {
         let text = match detail_fields(detail) {
@@ -39,7 +58,15 @@ pub(super) fn draw(frame: &mut Frame<'_>, state: &State, progress: Option<(usize
     } else {
         draw_browser(frame, body, state);
     }
-    if let Some(filter) = &state.draft {
+    if let Some(draft) = &state.download_draft {
+        let prompt = match draft {
+            DownloadDraft::Url(url) => format!("URL autorizada: {}", safe_text(url)),
+            DownloadDraft::Name { name, .. } => {
+                format!("Nombre (ej. pista.flac): {}", safe_text(name))
+            }
+        };
+        frame.render_widget(Paragraph::new(prompt), status);
+    } else if let Some(filter) = &state.draft {
         frame.render_widget(Paragraph::new(format!("/{}", safe_text(filter))), status);
     } else if let Some((done, total)) = progress {
         let fraction = if total == 0 {
@@ -56,10 +83,16 @@ pub(super) fn draw(frame: &mut Frame<'_>, state: &State, progress: Option<(usize
     } else {
         frame.render_widget(Paragraph::new(safe_text(&state.message)), status);
     }
-    let hint = if state.draft.is_some() {
+    let hint = if state.download_draft.is_some() {
+        "Enter aceptar · Esc cancelar"
+    } else if state.settings_open {
+        "Solo lectura · editá config.toml para cambiar ajustes · Esc volver"
+    } else if state.draft.is_some() {
         "Enter aplicar · Esc cancelar"
     } else if state.details.is_some() {
         "↑/↓ mover · a añadir · p reproducir · Esc volver · q salir"
+    } else if state.downloads_open {
+        "a añadir · j/k mover · r iniciar/reanudar · x pausar · Enter reproducir"
     } else if state.queue_open {
         "j/k mover · Enter reproducir · d quitar · Espacio pausa · n/N salto · +/- volumen"
     } else {
@@ -84,7 +117,11 @@ fn draw_header(frame: &mut Frame<'_>, area: Rect, state: &State) {
             .add_modifier(Modifier::BOLD),
     )];
     for (mode, label) in tabs {
-        let style = if mode == state.browse && !state.queue_open {
+        let style = if mode == state.browse
+            && !state.queue_open
+            && !state.downloads_open
+            && !state.settings_open
+        {
             Style::default()
                 .fg(Color::Black)
                 .bg(Color::Cyan)
@@ -107,9 +144,87 @@ fn draw_header(frame: &mut Frame<'_>, area: Rect, state: &State) {
         format!(" 4 Cola ({}) ", state.playback.queue.len()),
         queue_style,
     ));
+    spans.push(Span::raw(" "));
+    spans.push(Span::styled(
+        " 5 Descargas ",
+        if state.downloads_open {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        },
+    ));
+    spans.push(Span::raw(" "));
+    spans.push(Span::styled(
+        " 6 Ajustes ",
+        if state.settings_open {
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        },
+    ));
     frame.render_widget(
         Paragraph::new(vec![Line::from(spans), playback_line(&state.playback)]),
         area,
+    );
+}
+
+fn draw_downloads(frame: &mut Frame<'_>, area: Rect, state: &State) {
+    let block = panel(" Descargas offline ".into(), true);
+    if state.downloads.is_empty() {
+        frame.render_widget(
+            Paragraph::new("Sin descargas. Usá `nixomusic download add URL --name cancion.flac`.")
+                .wrap(Wrap { trim: true })
+                .block(block),
+            area,
+        );
+        return;
+    }
+    let capacity = usize::from(area.height.saturating_sub(2)).max(1);
+    let current = state.download_selection;
+    let start = current / capacity * capacity;
+    let rows = state
+        .downloads
+        .iter()
+        .skip(start)
+        .take(capacity)
+        .map(|item| {
+            let status = match item.state.as_str() {
+                "queued" => "En cola",
+                "running" if item.pause_requested => "Pausando",
+                "running" => "En curso",
+                "paused" => "Pausada",
+                "complete" => "Completa",
+                "failed" => "Falló",
+                _ => "Desconocido",
+            };
+            let bytes = item.total.map_or_else(
+                || format!("{} B", item.bytes),
+                |total| format!("{}/{} B", item.bytes, total),
+            );
+            let error = item
+                .error
+                .as_deref()
+                .map_or_else(String::new, |error| format!(" · {}", safe_text(error)));
+            ListItem::new(format!(
+                "#{} · {} · {status} · {bytes}{error}",
+                item.id,
+                safe_text(&item.name)
+            ))
+        })
+        .collect::<Vec<_>>();
+    frame.render_stateful_widget(
+        List::new(rows)
+            .block(block)
+            .highlight_symbol("› ")
+            .highlight_style(Style::default().add_modifier(Modifier::REVERSED)),
+        area,
+        &mut ListState::default().with_selected(Some(current - start)),
     );
 }
 
