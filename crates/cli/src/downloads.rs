@@ -4,13 +4,15 @@ use std::{
     process::{Command, Stdio},
 };
 
-use nixomusic_catalog::downloads::{Download, DownloadIndex};
+use nixomusic_catalog::downloads::{Download, DownloadIndex, DownloadSong};
 use nixomusic_core::DomainError;
 use nixomusic_io::{
     Config,
     downloads::{
-        Url, already_published, publish, transfer, validate_name, validate_source, write_tags,
+        Url, already_published, publish, safe_name_char, transfer, transfer_youtube, validate_name,
+        validate_source, write_tags, write_tags_with_cover, youtube_video_id,
     },
+    innertube::{InnertubeTrack, load_cover_jpeg},
     ytdlp::{audio_args, validate_external_url},
 };
 
@@ -96,9 +98,95 @@ pub fn destination(root: &Path, download: &Download) -> PathBuf {
     root.join(download.id.to_string()).join(&download.name)
 }
 
+pub fn enqueue_song(
+    index: &DownloadIndex,
+    track: &InnertubeTrack,
+) -> Result<Download, DomainError> {
+    youtube_video_id(&track.url)
+        .ok_or_else(|| DomainError::ConfigError("URL de YouTube Music inválida".into()))?;
+    let song = DownloadSong {
+        title: song_text(&track.title).unwrap_or_else(|| "Canción".into()),
+        artist: song_text(&track.artists.join(", ")),
+        album: track.album.as_deref().and_then(song_text),
+        thumbnail: track.thumbnail.clone(),
+    };
+    let name = song_filename(&song);
+    validate_name(&name)?;
+    index.enqueue_song(&name, &track.url, &song)
+}
+
+fn prefix(value: &str, max_bytes: usize) -> &str {
+    let mut end = value.len().min(max_bytes);
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
+}
+
+fn song_text(text: &str) -> Option<String> {
+    let text: String = text
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let text = prefix(text.trim(), 1024).trim_end();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+fn name_part(text: &str, max_bytes: usize) -> String {
+    let safe: String = text
+        .chars()
+        .map(|ch| if safe_name_char(ch) { ch } else { ' ' })
+        .collect();
+    let words = safe.split_whitespace().collect::<Vec<_>>().join(" ");
+    prefix(words.trim_start_matches(['.', ' ']), max_bytes)
+        .trim_end_matches(['.', ' '])
+        .to_owned()
+}
+
+fn song_filename(song: &DownloadSong) -> String {
+    // Cada descarga tiene su propia carpeta: no hace falta un ID en el nombre.
+    let artist = song
+        .artist
+        .as_deref()
+        .map_or_else(String::new, |value| name_part(value, 72));
+    let title = name_part(&song.title, 165 - artist.len() - 3);
+    let title = if title.is_empty() { "Canción" } else { &title };
+    let name = if artist.is_empty() {
+        format!("{title}.mp3")
+    } else {
+        format!("{artist} - {title}.mp3")
+    };
+    if validate_name(&name).is_ok() {
+        name
+    } else {
+        format!("Canción - {name}")
+    }
+}
+
+pub fn display_name(download: &Download) -> &str {
+    if download.song.is_some() {
+        download.name.strip_suffix(".mp3").unwrap_or(&download.name)
+    } else {
+        &download.name
+    }
+}
+
 pub fn resume(root: &Path, index: &DownloadIndex, id: i64) -> Result<Download, DomainError> {
+    resume_until(root, index, id, || false)
+}
+
+pub fn resume_until(
+    root: &Path,
+    index: &DownloadIndex,
+    id: i64,
+    cancelled: impl Fn() -> bool,
+) -> Result<Download, DomainError> {
     let initial = index.get(id)?;
-    let url = validate_source(&initial.url)?;
+    let direct_url = if youtube_video_id(&initial.url).is_some() {
+        None
+    } else {
+        Some(validate_source(&initial.url)?)
+    };
     validate_name(&initial.name)?;
     let job_dir = root.join(id.to_string());
     fs::create_dir_all(&job_dir).map_err(storage)?;
@@ -114,7 +202,7 @@ pub fn resume(root: &Path, index: &DownloadIndex, id: i64) -> Result<Download, D
         }
         return Ok(current);
     }
-    resume_locked(index, id, &current, &part, &target, url)
+    resume_locked(index, &current, &part, &target, direct_url, cancelled)
 }
 
 fn lock_job(job_dir: &Path) -> Result<fs::File, DomainError> {
@@ -132,12 +220,13 @@ fn lock_job(job_dir: &Path) -> Result<fs::File, DomainError> {
 
 fn resume_locked(
     index: &DownloadIndex,
-    id: i64,
     current: &Download,
     part: &Path,
     target: &Path,
-    url: Url,
+    direct_url: Option<Url>,
+    cancelled: impl Fn() -> bool,
 ) -> Result<Download, DomainError> {
+    let id = current.id;
     // Una interrupción entre publicar y registrar el estado no fuerza otra descarga.
     if already_published(part, target) {
         let result = index.finish(id, "complete", None)?;
@@ -148,6 +237,9 @@ fn resume_locked(
         return Err(DomainError::StorageError(
             "ya existe un archivo en el destino; no se sobrescribió".into(),
         ));
+    }
+    if cancelled() {
+        return index.finish(id, "paused", None);
     }
     let mut file = OpenOptions::new()
         .read(true)
@@ -163,19 +255,51 @@ fn resume_locked(
             .etag
             .as_deref()
             .filter(|_| current.total.is_none_or(|total| size < total as u64));
-        let completed = transfer(url, &mut file, validator, |progress| {
-            index.progress(
-                id,
-                progress.bytes as i64,
-                Some(progress.total as i64),
-                progress.etag,
-            )?;
-            Ok(!index.get(id)?.pause_requested)
-        })?;
+        let is_youtube = direct_url.is_none();
+        let completed = if let Some(url) = direct_url {
+            transfer(url, &mut file, validator, |progress| {
+                index.progress(
+                    id,
+                    progress.bytes as i64,
+                    Some(progress.total as i64),
+                    progress.etag,
+                )?;
+                Ok(!cancelled() && !index.get(id)?.pause_requested)
+            })?
+        } else {
+            let mut previous = None;
+            transfer_youtube(&current.url, &file, |bytes| {
+                if previous != Some(bytes) {
+                    index.progress(id, bytes as i64, None, None)?;
+                    previous = Some(bytes);
+                }
+                Ok(!cancelled() && !index.get(id)?.pause_requested)
+            })?
+        };
         file.sync_all().map_err(storage)?;
         drop(file);
-        if !completed || index.get(id)?.pause_requested {
+        if !completed || cancelled() || index.get(id)?.pause_requested {
             return index.finish(id, "paused", None);
+        }
+        if let Some(song) = &current.song {
+            let cover = song.thumbnail.as_deref().and_then(load_cover_jpeg);
+            if cancelled() || index.get(id)?.pause_requested {
+                return index.finish(id, "paused", None);
+            }
+            write_tags_with_cover(
+                part,
+                Some(&song.title),
+                song.artist.as_deref(),
+                song.album.as_deref(),
+                cover.as_deref(),
+            )?;
+        }
+        if cancelled() || index.get(id)?.pause_requested {
+            return index.finish(id, "paused", None);
+        }
+        if is_youtube {
+            let bytes = fs::metadata(part).map_err(storage)?.len() as i64;
+            index.progress(id, bytes, Some(bytes), None)?;
         }
         publish(part, target)?;
         let result = index.finish(id, "complete", None)?;
@@ -231,4 +355,28 @@ fn run_external(config: &Config, directory: &Path, raw: &str) -> Result<bool, Do
 
 fn storage(err: impl std::fmt::Display) -> DomainError {
     DomainError::StorageError(err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn song_downloads_use_only_a_safe_artist_and_title_in_the_filename() {
+        let root = tempfile::tempdir().unwrap();
+        let index = DownloadIndex::open(root.path()).unwrap();
+        let track = InnertubeTrack {
+            title: "Canción / acústica".into(),
+            artists: vec!["Björk".into(), "José González".into()],
+            video_id: "wU26xVT_vBU".into(),
+            url: "https://music.youtube.com/watch?v=wU26xVT_vBU".into(),
+            album: None,
+            duration_secs: None,
+            thumbnail: None,
+        };
+        let queued = enqueue_song(&index, &track).unwrap();
+        assert_eq!(queued.name, "Björk, José González - Canción acústica.mp3");
+        assert_eq!(queued.song.unwrap().title, "Canción / acústica");
+        assert!(!queued.name.contains(&track.video_id));
+    }
 }

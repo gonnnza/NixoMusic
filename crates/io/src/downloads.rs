@@ -2,9 +2,12 @@ use std::{
     fs::File,
     io::{BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
-    time::Duration,
+    process::Stdio,
+    thread,
+    time::{Duration, Instant},
 };
 
+use crate::youtube_audio::{Pipeline, downloader, ffmpeg};
 use lofty::{
     config::{ParseOptions, WriteOptions},
     file::{BoundTaggedFile, FileType, TaggedFileExt},
@@ -26,6 +29,55 @@ use reqwest::{
 const MAX_AUDIO_BYTES: u64 = 1024 * 1024 * 1024;
 const CHECKPOINT_BYTES: u64 = 256 * 1024;
 const FORMATS: &[&str] = &["mp3", "wav", "flac", "m4a", "ogg", "opus"];
+
+pub fn youtube_video_id(url: &str) -> Option<&str> {
+    crate::youtube_audio::video_id(url)
+}
+
+/// Extrae un MP3 a un archivo parcial. Al pausar una página de YouTube, el
+/// próximo intento comienza de cero: no hay un recurso MP3 fijo para reanudar.
+pub fn transfer_youtube(
+    url: &str,
+    file: &File,
+    mut checkpoint: impl FnMut(u64) -> Result<bool, DomainError>,
+) -> Result<bool, DomainError> {
+    if !checkpoint(0)? {
+        return Ok(false);
+    }
+    file.set_len(0).map_err(storage)?;
+    let mut encoder = ffmpeg();
+    encoder.args(["-c:a", "libmp3lame", "-q:a", "2", "-f", "mp3", "pipe:1"]);
+    let mut destination = file.try_clone().map_err(storage)?;
+    destination.rewind().map_err(storage)?;
+    let output = Stdio::from(destination);
+    let mut pipeline = Pipeline::spawn(downloader(url)?, encoder, output)?;
+    let mut last_size = 0;
+    let mut last_progress = Instant::now();
+    loop {
+        let size = file.metadata().map_err(storage)?.len();
+        if size > MAX_AUDIO_BYTES {
+            return Err(storage("la descarga excede el límite de 1 GiB"));
+        }
+        if !checkpoint(size)? {
+            return Ok(false);
+        }
+        if let Some(result) = pipeline.outcome() {
+            result.map_err(storage)?;
+            let final_size = file.metadata().map_err(storage)?.len();
+            if final_size == 0 || final_size > MAX_AUDIO_BYTES {
+                return Err(storage("la descarga no produjo un MP3 de tamaño válido"));
+            }
+            return checkpoint(final_size);
+        }
+        if size != last_size {
+            last_size = size;
+            last_progress = Instant::now();
+        } else if last_progress.elapsed() >= Duration::from_secs(45) {
+            return Err(storage("la descarga no recibió audio durante 45 segundos"));
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
 
 pub fn validate_source(raw: &str) -> Result<Url, DomainError> {
     let url = Url::parse(raw).map_err(|_| config("URL inválida"))?;
