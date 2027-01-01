@@ -42,8 +42,21 @@ impl Innertube {
         let tracks = self.search_songs(name, 10)?;
         let found = tracks
             .iter()
-            .find_map(|track| track.artist_refs.iter().find(|a| a.id.starts_with("UC")).cloned())
-            .or_else(|| tracks.into_iter().find_map(|track| track.artist_refs.into_iter().find(|a| a.id.starts_with("UC"))));
+            .find_map(|track| {
+                track
+                    .artist_refs
+                    .iter()
+                    .find(|a| a.id.starts_with("UC"))
+                    .cloned()
+            })
+            .or_else(|| {
+                tracks.into_iter().find_map(|track| {
+                    track
+                        .artist_refs
+                        .into_iter()
+                        .find(|a| a.id.starts_with("UC"))
+                })
+            });
         found.ok_or_else(|| error("no se encontró el perfil del artista"))
     }
 
