@@ -1070,7 +1070,7 @@ async fn event_loop(
         if state.settings_open {
             match key.code {
                 KeyCode::Char('b') => state.show_page(Page::Library(Browse::Tracks)),
-                KeyCode::Char('l') => {
+                KeyCode::Char('l') | KeyCode::Enter => {
                     state.language = state.language.next();
                     let lang = state.language;
                     let root = data_root.clone();
