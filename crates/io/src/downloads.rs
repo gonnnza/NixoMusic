@@ -8,6 +8,7 @@ use std::{
 use lofty::{
     config::{ParseOptions, WriteOptions},
     file::{BoundTaggedFile, FileType, TaggedFileExt},
+    picture::{Picture, PictureType},
     probe::Probe,
     tag::{Accessor, Tag},
 };
@@ -296,8 +297,18 @@ pub fn write_tags(
     artist: Option<&str>,
     album: Option<&str>,
 ) -> Result<(), DomainError> {
+    write_tags_with_cover(path, title, artist, album, None)
+}
+
+pub fn write_tags_with_cover(
+    path: &Path,
+    title: Option<&str>,
+    artist: Option<&str>,
+    album: Option<&str>,
+    cover: Option<&[u8]>,
+) -> Result<(), DomainError> {
     let fields = [title, artist, album];
-    if fields.iter().all(Option::is_none)
+    if (fields.iter().all(Option::is_none) && cover.is_none())
         || fields.iter().flatten().any(|value| {
             value.trim().is_empty() || value.len() > 1024 || value.chars().any(char::is_control)
         })
@@ -306,6 +317,9 @@ pub fn write_tags(
             "indicá al menos un tag de texto entre 1 y 1024 bytes",
         ));
     }
+    let picture = cover
+        .map(|mut bytes| Picture::from_reader(&mut bytes).map_err(storage))
+        .transpose()?;
     let folder = path
         .parent()
         .ok_or_else(|| config("ruta de audio inválida"))?;
@@ -330,6 +344,11 @@ pub fn write_tags(
         }
         if let Some(album) = album {
             tag.set_album(album.into());
+        }
+        if let Some(mut picture) = picture {
+            picture.set_pic_type(PictureType::CoverFront);
+            tag.remove_picture_type(PictureType::CoverFront);
+            tag.push_picture(picture);
         }
         audio.save(WriteOptions::default()).map_err(storage)?;
     }

@@ -11,6 +11,41 @@ fn bin() -> &'static str {
 }
 
 #[test]
+fn downloaded_mp3_accepts_artist_title_and_embedded_front_cover_before_publication() {
+    use lofty::{
+        config::ParseOptions,
+        file::{BoundTaggedFile, TaggedFileExt},
+        picture::PictureType,
+        tag::Accessor,
+    };
+    let dir = TempDir::new().unwrap();
+    let source = write_tagged_mp3(dir.path(), "source.mp3", &[("TIT2", "Before")], 3);
+    let part = dir.path().join("audio.part");
+    std::fs::rename(source, &part).unwrap();
+    // Una imagen PNG RGB válida, de 1 × 1 píxel.
+    let png = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 16, 10, 171, 0, 0,
+        1, 94, 0, 225, 240, 24, 162, 249, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    nixomusic_io::downloads::write_tags_with_cover(
+        &part,
+        Some("Canción"),
+        Some("Intérprete"),
+        Some("Álbum"),
+        Some(&png),
+    )
+    .unwrap();
+    let audio = BoundTaggedFile::read_from(std::fs::File::open(part).unwrap(), ParseOptions::new())
+        .unwrap();
+    let tag = audio.primary_tag().unwrap();
+    assert_eq!(tag.title().as_deref(), Some("Canción"));
+    assert_eq!(tag.artist().as_deref(), Some("Intérprete"));
+    assert_eq!(tag.pictures()[0].pic_type(), PictureType::CoverFront);
+    assert_eq!(tag.pictures()[0].data(), png);
+}
+
+#[test]
 fn inspect_can_extract_cover_without_overwriting_or_altering_audio() {
     use lofty::{
         config::{ParseOptions, WriteOptions},
