@@ -17,6 +17,7 @@ pub(super) enum Browse {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Page {
+    Recommendations,
     Search,
     Library(Browse),
     Queue,
@@ -157,6 +158,8 @@ pub(super) struct State {
     pub filter: String,
     pub draft: Option<String>,
     pub search: Option<Search>,
+    pub recommendations: Option<Search>,
+    pub refresh_recommendations: bool,
     pub download_confirmation: Option<InnertubeTrack>,
     pub delete_confirmation: Option<(i64, String)>,
     pub details: Option<TrackDetail>,
@@ -200,9 +203,15 @@ impl State {
         self.search = None;
         match page {
             Page::Library(mode) => {
+                self.recommendations = None;
                 self.set_browse(mode);
             }
             page => {
+                if page == Page::Recommendations && self.recommendations.is_none() {
+                    self.recommendations =
+                        Some(Search::Pending(super::recommendations::TITLE.into()));
+                    self.refresh_recommendations = true;
+                }
                 self.queue_open = matches!(page, Page::Queue);
                 self.downloads_open = matches!(page, Page::Downloads);
                 self.settings_open = matches!(page, Page::Settings);
@@ -210,12 +219,44 @@ impl State {
         }
     }
 
+    pub fn invalidate_recommendations(&mut self) {
+        if self.recommendations.is_some() {
+            self.recommendations = Some(Search::Pending(super::recommendations::TITLE.into()));
+            self.refresh_recommendations = true;
+        }
+    }
+
+    pub fn update_recommendations(&mut self, result: Result<Vec<InnertubeTrack>, DomainError>) {
+        self.recommendations = Some(Search::Complete {
+            query: super::recommendations::TITLE.into(),
+            result,
+            selected: 0,
+            loading: false,
+        });
+    }
+
+    pub fn showing_recommendations(&self) -> bool {
+        self.search.is_none()
+            && self.recommendations.is_some()
+            && !self.settings_open
+            && !self.downloads_open
+            && !self.queue_open
+    }
+
     pub fn online_list(&self) -> Option<&Search> {
-        self.search.as_ref()
+        if self.showing_recommendations() {
+            self.recommendations.as_ref()
+        } else {
+            self.search.as_ref()
+        }
     }
 
     pub fn online_list_mut(&mut self) -> Option<&mut Search> {
-        self.search.as_mut()
+        if self.showing_recommendations() {
+            self.recommendations.as_mut()
+        } else {
+            self.search.as_mut()
+        }
     }
 
     pub fn edit_search(&mut self) {

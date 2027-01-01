@@ -164,6 +164,8 @@ pub(super) fn draw(
         "Solo si tenés permiso · Enter confirmar · Esc cancelar"
     } else if state.download_draft.is_some() {
         "Enter aceptar · Esc cancelar"
+    } else if state.showing_recommendations() {
+        "Enter reproducir · a añadir a la cola · d descargar · r actualizar"
     } else if let Some(search) = state.online_list() {
         match search {
             Search::Editing(_) => "Enter buscar · Esc volver",
@@ -211,6 +213,9 @@ fn draw_search(
             Line::from("Escribí un artista o una canción:"),
             Line::from(format!("> {}▏", safe_text(query))),
         ],
+        Search::Pending(_) if state.showing_recommendations() => {
+            vec![Line::from("Buscando canciones a partir de tus descargas…")]
+        }
         Search::Pending(query) => vec![Line::from(format!("Buscando «{}»…", safe_text(query)))],
         Search::Complete {
             query,
@@ -248,6 +253,9 @@ fn draw_search(
                 }
                 _ => {
                     let message = match result {
+                        Ok(_) if state.showing_recommendations() => {
+                            "No hay recomendaciones nuevas. Pulsá r para actualizar.".into()
+                        }
                         Ok(_) => "No se encontraron canciones.".into(),
                         Err(error) => safe_text(&error.to_string()),
                     };
@@ -309,7 +317,7 @@ fn draw_themes(frame: &mut Frame<'_>, area: Rect, saved: Theme, index: usize, hi
 pub(super) const HELP_ROWS: &[(&str, &str)] = &[
     (
         "1 · 2 · 3 · 4 · 5",
-        "Biblioteca · Descargas · Buscar · Ajustes · Temas",
+        "Recomendadas · Descargas · Buscar · Ajustes · Temas",
     ),
     ("F2 · F3 · F4", "Artistas · Álbumes · Cola"),
     ("5 / t · b en Ajustes", "Temas · Biblioteca local"),
@@ -365,7 +373,7 @@ fn draw_header(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut HitM
         '2'
     } else if state.settings_open {
         '4'
-    } else if !state.queue_open {
+    } else if state.showing_recommendations() {
         '1'
     } else {
         '\0'
@@ -376,7 +384,7 @@ fn draw_header(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut HitM
         state.palette(),
         hits,
         [
-            ('1', "1. Biblioteca"),
+            ('1', "1. Recomendadas"),
             ('2', "2. Descargas"),
             ('3', "3. Buscar"),
             ('4', "4. Ajustes"),
@@ -426,6 +434,9 @@ fn draw_actions(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut Hit
                 ],
                 false,
             ),
+            Search::Complete { .. } if state.showing_recommendations() => {
+                (&[("Actualizar", KeyCode::Char('r'))], false)
+            }
             Search::Complete { .. } => (&[("Otra búsqueda", KeyCode::Char('3'))], false),
         }
     } else if state.downloads_open {
@@ -934,6 +945,39 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     #[test]
+    fn recommendation_buttons_use_plain_text_labels() {
+        use nixomusic_io::innertube::InnertubeTrack;
+        let mut state = State::default();
+        state.update_recommendations(Ok(vec![InnertubeTrack {
+            video_id: "wU26xVT_vBU".into(),
+            title: "One More Time".into(),
+            artists: vec![],
+            album: None,
+            duration_secs: None,
+            thumbnail: None,
+            url: "https://music.youtube.com/watch?v=wU26xVT_vBU".into(),
+        }]));
+        let mut terminal = Terminal::new(TestBackend::new(120, 1)).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                draw_actions(frame, area, &state, &mut HitMap::new(area));
+            })
+            .unwrap();
+        let row: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(
+            row.trim(),
+            "Reproducir   Añadir   Descargar   Continuar   Cola (0)   Temas   Anterior   Siguiente   Detener   Ayuda"
+        );
+    }
+
+    #[test]
     fn preview_is_adaptive() {
         for (width, preview) in [(100, true), (70, false), (42, false)] {
             let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
@@ -953,7 +997,7 @@ mod tests {
                 tabs.split_whitespace().collect::<Vec<_>>(),
                 [
                     "1.",
-                    "Biblioteca",
+                    "Recomendadas",
                     "2.",
                     "Descargas",
                     "3.",

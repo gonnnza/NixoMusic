@@ -1,5 +1,6 @@
 mod audio;
 mod mouse;
+mod recommendations;
 mod state;
 mod theme;
 mod views;
@@ -217,11 +218,13 @@ async fn event_loop(
         ],
         ..State::default()
     };
+    state.show_page(Page::Recommendations);
     let initial_db = Arc::clone(&db);
     let mut job: Option<Job> = Some(spawn_blocking(move || {
         Ok(ResultView::Library(load(&initial_db)?, None))
     }));
     let mut search_job: Option<tokio::sync::mpsc::UnboundedReceiver<SearchUpdate>> = None;
+    let mut recommendations_job = None::<JoinHandle<Result<Vec<InnertubeTrack>, DomainError>>>;
     let mut progress: Option<Arc<ScanProgress>> = None;
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(60));
@@ -232,6 +235,14 @@ async fn event_loop(
     let mut dirty = true;
     let mut mouse = mouse::Mouse::default();
     let result = loop {
+        if recommendations_job.is_none()
+            && state.refresh_recommendations
+            && state.showing_recommendations()
+        {
+            state.refresh_recommendations = false;
+            let root = download_root.clone();
+            recommendations_job = Some(spawn_blocking(move || recommendations::load(&root)));
+        }
         if !state.search.as_ref().is_some_and(Search::receiving) {
             search_job = None;
         }
@@ -271,6 +282,7 @@ async fn event_loop(
                 Ok(ResultView::Downloads(downloads, message)) => {
                     if let Some(message) = message {
                         state.message = message.into();
+                        state.invalidate_recommendations();
                     }
                     state.download_selection = state
                         .download_selection
@@ -299,6 +311,9 @@ async fn event_loop(
         if let Some(active) = &mut started_download {
             match active.receiver.try_recv() {
                 Ok(result) => {
+                    if result.as_ref().is_ok_and(|entry| entry.state == "complete") {
+                        state.invalidate_recommendations();
+                    }
                     state.message = match result {
                         Ok(download) => format!("Descarga {}: {}", download.id, download.state),
                         Err(error) => error.to_string(),
@@ -340,6 +355,14 @@ async fn event_loop(
                     }
                 }
                 dirty = true;
+                continue;
+            }
+            completed = async { recommendations_job.as_mut().unwrap().await }, if recommendations_job.is_some() => {
+                recommendations_job = None;
+                if state.recommendations.is_some() && !state.refresh_recommendations {
+                    state.update_recommendations(completed.map_err(ui_error).and_then(|result| result));
+                    dirty = true;
+                }
                 continue;
             }
             change = audio.state.changed(), if audio_connected => {
@@ -663,6 +686,10 @@ async fn event_loop(
             move_in_view(&mut state, delta);
             continue;
         }
+        if state.showing_recommendations() && key.code == KeyCode::Char('r') {
+            state.invalidate_recommendations();
+            continue;
+        }
         if state.online_list().is_some() {
             match key.code {
                 KeyCode::Esc => {
@@ -863,7 +890,7 @@ fn finish_search(state: &mut State, result: Result<(), DomainError>) {
 
 fn tab_page(ch: char) -> Option<Page> {
     Some(match ch {
-        '1' => Page::Library(Browse::Tracks),
+        '1' => Page::Recommendations,
         '2' => Page::Downloads,
         '3' => Page::Search,
         '4' => Page::Settings,
@@ -873,7 +900,7 @@ fn tab_page(ch: char) -> Option<Page> {
 
 fn page_shortcut(number: u8) -> Option<Page> {
     Some(match number {
-        1 => Page::Library(Browse::Tracks),
+        1 => Page::Recommendations,
         2 => Page::Library(Browse::Artists),
         3 => Page::Library(Browse::Albums),
         4 => Page::Queue,
@@ -1057,6 +1084,34 @@ mod tests {
         for key in [KeyCode::F(8), KeyCode::Media(MediaKeyCode::TrackNext)] {
             assert!(matches!(function_playback(key), Some(Control::Next)));
         }
+    }
+
+    #[test]
+    fn recommendations_can_be_played_and_keep_selection_across_tabs() {
+        let mut state = State::default();
+        state.show_page(tab_page('1').unwrap());
+        assert!(state.refresh_recommendations && state.showing_recommendations());
+        state.update_recommendations(Ok(["Primera", "Segunda"]
+            .map(|title| InnertubeTrack {
+                video_id: title.into(),
+                title: title.into(),
+                artists: vec!["Artista".into()],
+                album: None,
+                duration_secs: None,
+                thumbnail: None,
+                url: "https://music.youtube.com/watch?v=wU26xVT_vBU".into(),
+            })
+            .into()));
+        assert!(state.online_list().unwrap().result_count() > 1);
+        move_in_view(&mut state, 1);
+        assert!(matches!(
+            playback_control(&state, KeyCode::Enter),
+            Some(Control::Play(entry)) if entry.is_streaming && entry.title == "Segunda"
+        ));
+        state.show_page(Page::Downloads);
+        assert!(state.online_list().is_none());
+        state.show_page(Page::Recommendations);
+        assert_eq!(state.online_list().unwrap().index(), 1);
     }
 
     #[test]
