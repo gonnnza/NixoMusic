@@ -904,12 +904,9 @@ async fn event_loop(
                 }
                 KeyCode::Char('o') => {
                     if let Some(artist) = state.selected_artist_ref() {
-                        if artist.id.is_empty() {
-                            state.message =
-                                "Esta canción no tiene un perfil de artista disponible.".into();
-                        } else {
-                            state.open_artist(artist);
-                        }
+                        state.open_artist(artist);
+                    } else {
+                        state.message = "Esta canción no tiene un artista disponible.".into();
                     }
                 }
                 _ => {}
