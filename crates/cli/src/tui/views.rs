@@ -13,8 +13,8 @@ use std::sync::Arc;
 use super::{
     mouse::{CoverAxis, HitMap, ListId},
     state::{
-        ArtistPane, ArtistProfileState, Browse, DownloadDraft, Overlay, Search, State,
-        detail_fields,
+        AlbumViewState, ArtistPane, ArtistProfileState, Browse, DownloadDraft, Overlay, Search,
+        State, detail_fields,
     },
     theme::{Palette, Theme},
 };
@@ -56,6 +56,8 @@ pub(super) fn draw(
         draw_themes(frame, body, state.theme, index, &mut hits);
     } else if let Some(Overlay::Help(offset)) = state.overlay {
         draw_help(frame, body, palette, offset);
+    } else if let Some(album) = &state.album_view {
+        draw_album_view(frame, body, state, album, &mut hits);
     } else if let Some(profile) = &state.artist_profile {
         draw_artist_profile(frame, body, state, profile, &mut hits);
     } else if let Some(search) = state.online_list() {
@@ -171,8 +173,10 @@ pub(super) fn draw(
         "Solo si tenés permiso · Enter confirmar · Esc cancelar"
     } else if state.download_draft.is_some() {
         "Enter aceptar · Esc cancelar"
+    } else if state.album_view.is_some() {
+        "↑/↓ mover · Enter reproducir · a añadir · d descargar canción · D descargar álbum · Esc volver"
     } else if state.artist_profile.is_some() {
-        "↑/↓ mover · Tab canciones/álbumes · Enter reproducir · d descargar selección · D todas las canciones · Esc volver"
+        "↑/↓ mover · Tab canciones/álbumes · Enter abrir/reproducir · d descargar · D todas · A discografía · Esc volver"
     } else if state.showing_recommendations() {
         "Enter reproducir · a añadir · o perfil · d descargar · r actualizar"
     } else if let Some(search) = state.online_list() {
@@ -489,7 +493,7 @@ pub(super) const HELP_ROWS: &[(&str, &str)] = &[
         "Ratón sobre la portada",
         "Clic: expandir/reducir · Rueda o arrastrar borde: ajustar",
     ),
-    ("+/- · Esc · q", "Volumen · Volver · Salir"),
+    ("- / . · Esc · q", "Volumen de la app · Volver · Salir"),
 ];
 
 fn draw_help(frame: &mut Frame<'_>, area: Rect, palette: Palette, offset: u16) {
@@ -705,6 +709,124 @@ fn draw_buttons<'a>(
         Paragraph::new(lines.into_iter().map(Line::from).collect::<Vec<_>>()),
         area,
     );
+}
+
+fn draw_album_view(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &State,
+    view: &AlbumViewState,
+    hits: &mut HitMap,
+) {
+    let palette = state.palette();
+    match view {
+        AlbumViewState::Loading(album) => {
+            frame.render_widget(
+                Paragraph::new(format!("Cargando álbum {}…", safe_text(&album.title)))
+                    .wrap(Wrap { trim: true })
+                    .block(panel(palette, " Álbum ".into(), true)),
+                area,
+            );
+        }
+        AlbumViewState::Failed { album, error } => {
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "No se pudo cargar «{}»: {}",
+                    safe_text(&album.title),
+                    safe_text(&error.to_string())
+                ))
+                .wrap(Wrap { trim: true })
+                .block(panel(palette, " Álbum ".into(), true)),
+                area,
+            );
+        }
+        AlbumViewState::Ready {
+            album,
+            tracks,
+            selected,
+        } => {
+            let (left, right) = if area.width >= 70 {
+                let cols =
+                    Layout::horizontal([Constraint::Length(34), Constraint::Min(30)]).split(area);
+                (cols[0], cols[1])
+            } else {
+                let rows =
+                    Layout::vertical([Constraint::Length(10), Constraint::Min(5)]).split(area);
+                (rows[0], rows[1])
+            };
+            let cover_url = album.thumbnail.as_deref();
+            let cached = cover_url.and_then(|u| state.covers.get(u));
+            let mut lines = Vec::new();
+            match cached {
+                Some(Some(cover)) => {
+                    let side = (left
+                        .width
+                        .saturating_sub(2)
+                        .min(left.height.saturating_sub(4).saturating_mul(2))
+                        as usize)
+                        .min(COVER_SIDE);
+                    let side = side - (side % 2);
+                    if side >= 8 {
+                        for y in (0..side).step_by(2) {
+                            let mut spans = Vec::new();
+                            for x in 0..side {
+                                let top = cover_pixel(&cover.cells, side, x, y);
+                                let bottom = cover_pixel(&cover.cells, side, x, y + 1);
+                                spans.push(Span::styled("▀", Style::default().fg(top).bg(bottom)));
+                            }
+                            lines.push(Line::from(spans));
+                        }
+                    }
+                }
+                Some(None) => lines.push(Line::from("Sin portada")),
+                None => lines.push(Line::from(if cover_url.is_some() {
+                    "Cargando portada…"
+                } else {
+                    "Sin portada"
+                })),
+            }
+            lines.push(Line::from(Span::styled(
+                safe_text(&album.artist),
+                Style::default().fg(palette.muted),
+            )));
+            lines.push(Line::from(Span::styled(
+                format!("{} canciones", tracks.len()),
+                Style::default().fg(palette.muted),
+            )));
+            frame.render_widget(
+                Paragraph::new(lines).block(panel(
+                    palette,
+                    format!(" {} ", safe_text(&album.title)),
+                    false,
+                )),
+                left,
+            );
+
+            let rows = tracks
+                .iter()
+                .map(|t| track_row(palette, &t.title, &t.artists, t.duration_secs))
+                .collect::<Vec<_>>();
+            let mut list_state = ListState::default().with_selected(
+                (!tracks.is_empty()).then_some((*selected).min(tracks.len().saturating_sub(1))),
+            );
+            let list_block = panel(palette, " Canciones del álbum ".into(), true);
+            let list_inner = list_block.inner(right);
+            frame.render_stateful_widget(
+                List::new(rows)
+                    .block(list_block)
+                    .highlight_symbol("› ")
+                    .highlight_style(track_selection(palette)),
+                right,
+                &mut list_state,
+            );
+            hits.list(
+                list_inner,
+                ListId::AlbumSongs,
+                list_state.offset(),
+                tracks.len(),
+            );
+        }
+    }
 }
 
 fn draw_artist_profile(

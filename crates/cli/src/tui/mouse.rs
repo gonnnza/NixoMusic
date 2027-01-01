@@ -15,6 +15,7 @@ pub(super) enum ListId {
     Themes,
     ArtistSongs,
     ArtistAlbums,
+    AlbumSongs,
 }
 
 impl ListId {
@@ -46,6 +47,10 @@ impl ListId {
                 Some(super::state::ArtistProfileState::Ready { album, .. }) => *album,
                 _ => 0,
             },
+            Self::AlbumSongs => match &state.album_view {
+                Some(super::state::AlbumViewState::Ready { selected, .. }) => *selected,
+                _ => 0,
+            },
         }
     }
 
@@ -61,6 +66,10 @@ impl ListId {
             Self::Themes => super::theme::Theme::ALL.len(),
             Self::ArtistSongs => state.artist_ready().map_or(0, |p| p.songs.len()),
             Self::ArtistAlbums => state.artist_ready().map_or(0, |p| p.albums.len()),
+            Self::AlbumSongs => match &state.album_view {
+                Some(super::state::AlbumViewState::Ready { tracks, .. }) => tracks.len(),
+                _ => 0,
+            },
         }
     }
 
@@ -102,6 +111,13 @@ impl ListId {
                 {
                     *pane = super::state::ArtistPane::Albums;
                     *album = index;
+                }
+            }
+            Self::AlbumSongs => {
+                if let Some(super::state::AlbumViewState::Ready { selected, .. }) =
+                    &mut state.album_view
+                {
+                    *selected = index;
                 }
             }
         }

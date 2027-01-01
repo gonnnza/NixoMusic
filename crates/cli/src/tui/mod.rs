@@ -50,8 +50,8 @@ use ratatui::{Terminal, backend::CrosstermBackend};
 use tokio::task::{JoinHandle, spawn_blocking};
 
 use state::{
-    ArtistPane, ArtistProfileState, Browse, DownloadDraft, Overlay, Page, Search, State,
-    local_entry, online_entry,
+    AlbumViewState, ArtistPane, ArtistProfileState, Browse, DownloadDraft, Overlay, Page, Search,
+    State, local_entry, online_entry,
 };
 use theme::Theme;
 
@@ -241,6 +241,13 @@ async fn event_loop(
     let mut cover_job: Option<JoinHandle<(String, Option<Cover>)>> = None;
     let mut autoplay_job: Option<(u64, JoinHandle<Vec<QueueEntry>>)> = None;
     let mut handled_autoplay = None;
+    let mut album_job: Option<(
+        String,
+        tokio::task::JoinHandle<(
+            nixomusic_io::innertube::Album,
+            Result<Vec<nixomusic_io::innertube::InnertubeTrack>, DomainError>,
+        )>,
+    )> = None;
     let mut artist_job: Option<(
         String,
         JoinHandle<(
@@ -268,6 +275,19 @@ async fn event_loop(
                         let result =
                             Innertube::new().and_then(|client| client.artist_profile(&artist));
                         (artist, result)
+                    }),
+                ));
+            }
+        }
+        if album_job.is_none() {
+            if let Some(state::AlbumViewState::Loading(album)) = &state.album_view {
+                let album = album.clone();
+                let id = album.id.clone();
+                album_job = Some((
+                    id,
+                    spawn_blocking(move || {
+                        let result = Innertube::new().and_then(|client| client.album_songs(&album));
+                        (album, result)
                     }),
                 ));
             }
@@ -447,19 +467,52 @@ async fn event_loop(
                 }
             }
         }
-        if cover_job.is_none()
-            && let Some(url) = state
+        if album_job
+            .as_ref()
+            .is_some_and(|(_, handle)| handle.is_finished())
+        {
+            let (_, handle) = album_job.take().unwrap();
+            match handle.await {
+                Ok((album, result)) => {
+                    let same = state
+                        .album_view
+                        .as_ref()
+                        .is_some_and(|v| v.album().id == album.id);
+                    if same {
+                        state.album_view = Some(match result {
+                            Ok(tracks) => state::AlbumViewState::Ready {
+                                album,
+                                tracks,
+                                selected: 0,
+                            },
+                            Err(error) => state::AlbumViewState::Failed { album, error },
+                        });
+                        dirty = true;
+                    }
+                }
+                Err(error) => {
+                    state.message = ui_error(error).to_string();
+                    dirty = true;
+                }
+            }
+        }
+        if cover_job.is_none() {
+            let wanted = state
                 .online_list()
                 .and_then(Search::selected_track)
-                .and_then(|track| track.thumbnail.as_ref())
-            && !state.covers.contains_key(url)
-        {
-            let url = url.clone();
-            let native = state.native_covers;
-            cover_job = Some(spawn_blocking(move || {
-                let cover = load_cover(&url, native);
-                (url, cover)
-            }));
+                .and_then(|track| track.thumbnail.clone())
+                .or_else(|| match &state.album_view {
+                    Some(state::AlbumViewState::Ready { album, .. }) => album.thumbnail.clone(),
+                    Some(state::AlbumViewState::Loading(album)) => album.thumbnail.clone(),
+                    _ => None,
+                });
+            if let Some(url) = wanted.filter(|url| !state.covers.contains_key(url)) {
+                let native = state.native_covers;
+                cover_job = Some(spawn_blocking(move || {
+                    let cover = load_cover(&url, native);
+                    (url, cover)
+                }));
+            }
         }
         if let Some(active) = &mut started_download {
             match active.receiver.try_recv() {
@@ -859,6 +912,11 @@ async fn event_loop(
                 continue;
             }
             _ => {}
+        }
+        if state.album_view.is_some() {
+            if handle_album_key(&mut state, key.code, &mut job, &download_root, &audio) {
+                continue;
+            }
         }
         if state.artist_profile.is_some() {
             if handle_artist_key(&mut state, key.code, &mut job, &download_root, &audio) {
@@ -1289,7 +1347,7 @@ fn playback_control(state: &State, key: KeyCode) -> Option<Control> {
         KeyCode::Char('X') => Some(Control::Stop),
         KeyCode::Char('m') => Some(Control::CycleMode),
         KeyCode::Char('z') => Some(Control::ToggleShuffle),
-        KeyCode::Char('+') => Some(Control::Volume(5)),
+        KeyCode::Char('+') | KeyCode::Char('.') => Some(Control::Volume(5)),
         KeyCode::Char('-') => Some(Control::Volume(-5)),
         _ if state.online_list().is_some() => match key {
             KeyCode::Char('a') => Some(Control::Add(state.online_list()?.selected_entry()?)),
@@ -1337,6 +1395,112 @@ fn playback_control(state: &State, key: KeyCode) -> Option<Control> {
     }
 }
 
+fn handle_album_key(
+    state: &mut State,
+    key: KeyCode,
+    job: &mut Option<Job>,
+    download_root: &std::path::Path,
+    audio: &audio::AudioWorker,
+) -> bool {
+    let Some(view) = state.album_view.as_mut() else {
+        return false;
+    };
+    match key {
+        KeyCode::Esc | KeyCode::Backspace => {
+            state.album_view = None;
+            true
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            if let AlbumViewState::Ready {
+                tracks, selected, ..
+            } = view
+            {
+                if !tracks.is_empty() {
+                    *selected = selected.saturating_sub(1);
+                }
+            }
+            true
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            if let AlbumViewState::Ready {
+                tracks, selected, ..
+            } = view
+            {
+                if !tracks.is_empty() {
+                    *selected = (*selected + 1).min(tracks.len() - 1);
+                }
+            }
+            true
+        }
+        KeyCode::Enter | KeyCode::Char('p') => {
+            if let AlbumViewState::Ready {
+                tracks, selected, ..
+            } = view
+            {
+                if let Some(track) = tracks.get(*selected) {
+                    let _ = audio.send(Control::PlayList {
+                        entries: tracks.iter().map(online_entry).collect(),
+                        selected: *selected,
+                    });
+                    state.message = format!("Reproduciendo: {}", track.title);
+                }
+            }
+            true
+        }
+        KeyCode::Char('a') => {
+            if let AlbumViewState::Ready {
+                tracks, selected, ..
+            } = view
+            {
+                if let Some(track) = tracks.get(*selected) {
+                    let _ = audio.send(Control::Add(online_entry(track)));
+                    state.message = format!("En cola: {}", track.title);
+                }
+            }
+            true
+        }
+        KeyCode::Char('d') => {
+            if job.is_some() {
+                state.message = "Ya hay una operación en curso.".into();
+                return true;
+            }
+            let Some(AlbumViewState::Ready {
+                tracks, selected, ..
+            }) = state.album_view.as_ref()
+            else {
+                return true;
+            };
+            if let Some(track) = tracks.get(*selected).cloned() {
+                let root = download_root.to_path_buf();
+                *job = Some(spawn_blocking(move || {
+                    let mut index = DownloadIndex::open(&root)?;
+                    let ids = crate::downloads::enqueue_songs(&mut index, &[track])?;
+                    Ok(ResultView::SongsQueued(ids.len(), index.list()?))
+                }));
+            }
+            true
+        }
+        KeyCode::Char('D') => {
+            if job.is_some() {
+                state.message = "Ya hay una operación en curso.".into();
+                return true;
+            }
+            let Some(AlbumViewState::Ready { tracks, .. }) = state.album_view.as_ref() else {
+                return true;
+            };
+            let tracks = tracks.clone();
+            let root = download_root.to_path_buf();
+            *job = Some(spawn_blocking(move || {
+                let mut index = DownloadIndex::open(&root)?;
+                let ids = crate::downloads::enqueue_songs(&mut index, &tracks)?;
+                Ok(ResultView::SongsQueued(ids.len(), index.list()?))
+            }));
+            true
+        }
+        _ => false,
+    }
+}
+
 fn handle_artist_key(
     state: &mut State,
     key: KeyCode,
@@ -1374,7 +1538,7 @@ fn handle_artist_key(
                 profile,
                 pane,
                 song,
-                ..
+                album,
             } = profile_state
             {
                 if *pane == ArtistPane::Songs {
@@ -1385,10 +1549,8 @@ fn handle_artist_key(
                         });
                         state.message = format!("Reproduciendo: {}", track.title);
                     }
-                } else {
-                    // move focus to songs of selected album by loading? keep simple: open first song not available; no-op
-                    state.message =
-                        "Seleccioná una canción o usá d para descargar el álbum.".into();
+                } else if let Some(selected) = profile.albums.get(*album).cloned() {
+                    state.open_album(selected);
                 }
             }
             true

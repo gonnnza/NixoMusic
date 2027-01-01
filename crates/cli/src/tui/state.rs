@@ -5,7 +5,7 @@ use nixomusic_app::playback::Snapshot;
 use nixomusic_catalog::{TrackDetail, TrackSummary, downloads::Download};
 use nixomusic_core::normalize_text;
 use nixomusic_core::{DomainError, queue::QueueEntry};
-use nixomusic_io::innertube::{ArtistProfile, ArtistRef, Cover, InnertubeTrack};
+use nixomusic_io::innertube::{Album, ArtistProfile, ArtistRef, Cover, InnertubeTrack};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Browse {
@@ -70,6 +70,28 @@ pub(super) enum ArtistProfileState {
         artist: ArtistRef,
         error: DomainError,
     },
+}
+
+pub(super) enum AlbumViewState {
+    Loading(Album),
+    Ready {
+        album: Album,
+        tracks: Vec<InnertubeTrack>,
+        selected: usize,
+    },
+    Failed {
+        album: Album,
+        error: DomainError,
+    },
+}
+
+impl AlbumViewState {
+    pub fn album(&self) -> &Album {
+        match self {
+            Self::Loading(album) | Self::Failed { album, .. } => album,
+            Self::Ready { album, .. } => album,
+        }
+    }
 }
 
 impl ArtistProfileState {
@@ -384,6 +406,7 @@ pub(super) struct State {
     pub settings_open: bool,
     pub settings: Vec<(String, String)>,
     pub artist_profile: Option<ArtistProfileState>,
+    pub album_view: Option<AlbumViewState>,
 }
 
 impl State {
@@ -403,6 +426,7 @@ impl State {
         self.download_confirmation = None;
         self.delete_confirmation = None;
         self.artist_profile = None;
+        self.album_view = None;
         if page == Page::Search {
             self.edit_search();
             return;
@@ -428,6 +452,12 @@ impl State {
 
     pub fn open_artist(&mut self, artist: ArtistRef) {
         self.artist_profile = Some(ArtistProfileState::Loading(artist));
+        self.album_view = None;
+        self.message.clear();
+    }
+
+    pub fn open_album(&mut self, album: Album) {
+        self.album_view = Some(AlbumViewState::Loading(album));
         self.message.clear();
     }
 
