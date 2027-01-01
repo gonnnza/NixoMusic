@@ -863,46 +863,137 @@ fn draw_info_panel(
     info: &super::state::InfoPanel,
 ) {
     let palette = state.palette();
-    let mut lines: Vec<Line> = Vec::new();
-    for (k, v) in &info.lines {
-        lines.push(Line::from(vec![
-            Span::styled(format!("{k}: "), Style::default().fg(palette.accent)),
-            Span::raw(safe_text(v)),
-        ]));
+    let block = panel(
+        palette,
+        format!(" {} ", state.tr("Detalle de canción", "Song details")),
+        true,
+    );
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height < 6 {
+        return;
     }
-    lines.push(Line::from(""));
-    lines.push(Line::styled(
-        state.tr("Letra", "Lyrics"),
+
+    let parts = Layout::vertical([Constraint::Length(6), Constraint::Min(3)]).split(inner);
+    let header_area = parts[0];
+    let body_area = parts[1];
+
+    let title = info
+        .lines
+        .iter()
+        .find(|(k, _)| k == state.tr("Título", "Title"))
+        .map(|(_, v)| v.as_str())
+        .unwrap_or(&info.title);
+    let artists = info
+        .lines
+        .iter()
+        .find(|(k, _)| k == state.tr("Artistas", "Artists"))
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("");
+    let album = info
+        .lines
+        .iter()
+        .find(|(k, _)| k == state.tr("Álbum", "Album"))
+        .map(|(_, v)| v.as_str());
+    let duration = info
+        .lines
+        .iter()
+        .find(|(k, _)| k == state.tr("Duración", "Duration"))
+        .map(|(_, v)| v.as_str());
+
+    let mut header = Vec::new();
+    header.push(Line::from(Span::styled(
+        safe_text(title),
         Style::default()
-            .fg(palette.accent)
+            .fg(palette.text)
             .add_modifier(Modifier::BOLD),
-    ));
+    )));
+    header.push(Line::from(Span::styled(
+        safe_text(artists),
+        Style::default().fg(palette.accent),
+    )));
+    let mut meta = Vec::new();
+    if let Some(album) = album {
+        meta.push(format!("{}: {}", state.tr("Álbum", "Album"), album));
+    }
+    if let Some(d) = duration {
+        meta.push(format!("{}: {}", state.tr("Duración", "Duration"), d));
+    }
+    if !meta.is_empty() {
+        header.push(Line::from(Span::styled(
+            safe_text(&meta.join("  ·  ")),
+            Style::default().fg(palette.muted),
+        )));
+    }
+    if let Some((_, url)) = info.lines.iter().find(|(k, _)| k == "URL") {
+        header.push(Line::from(Span::styled(
+            safe_text(url),
+            Style::default().fg(palette.muted),
+        )));
+    }
+    header.push(Line::from(""));
+    header.push(Line::from(vec![
+        Span::styled("♪ ", Style::default().fg(palette.success)),
+        Span::styled(
+            state.tr("Letra", "Lyrics"),
+            Style::default()
+                .fg(palette.text)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            state.tr("  ·  presioná y para cargar", "  ·  press y to load"),
+            Style::default().fg(palette.muted),
+        ),
+    ]));
+    frame.render_widget(
+        Paragraph::new(header).wrap(Wrap { trim: true }),
+        header_area,
+    );
+
+    let mut lyrics: Vec<Line> = Vec::new();
     if info.lyrics_loading {
-        lines.push(Line::from(state.tr("Cargando letra…", "Loading lyrics…")));
+        lyrics.push(Line::from(Span::styled(
+            state.tr("Cargando letra…", "Loading lyrics…"),
+            Style::default().fg(palette.warning),
+        )));
     } else {
         match &info.lyrics {
             Some(Ok(text)) => {
                 for line in text.lines() {
-                    lines.push(Line::from(safe_text(line)));
+                    let line = line.trim_end();
+                    if line.is_empty() {
+                        lyrics.push(Line::from(""));
+                    } else {
+                        lyrics.push(Line::from(Span::styled(
+                            safe_text(line),
+                            Style::default().fg(palette.text),
+                        )));
+                    }
                 }
             }
-            Some(Err(err)) => lines.push(Line::from(safe_text(err))),
-            None => lines.push(Line::from(state.tr(
-                "Presioná y para cargar la letra (si está disponible).",
-                "Press y to load lyrics (if available).",
+            Some(Err(err)) => lyrics.push(Line::from(Span::styled(
+                safe_text(err),
+                Style::default().fg(palette.muted),
+            ))),
+            None => lyrics.push(Line::from(Span::styled(
+                state.tr(
+                    "La letra aparece acá cuando esté disponible.",
+                    "Lyrics will appear here when available.",
+                ),
+                Style::default().fg(palette.muted),
             ))),
         }
     }
     frame.render_widget(
-        Paragraph::new(lines)
+        Paragraph::new(lyrics)
             .wrap(Wrap { trim: false })
             .scroll((info.offset, 0))
             .block(panel(
                 palette,
-                format!(" {} ", safe_text(&info.title)),
-                true,
+                format!(" {} ", state.tr("Letra", "Lyrics")),
+                false,
             )),
-        area,
+        body_area,
     );
 }
 
