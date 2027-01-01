@@ -951,16 +951,35 @@ fn draw_album_view(
             };
             let cover_url = album.thumbnail.as_deref();
             let cached = cover_url.and_then(|u| state.covers.get(u));
+            let block = panel(palette, format!(" {} ", safe_text(&album.title)), false);
+            let inner = block.inner(left);
+            let side = (inner
+                .width
+                .saturating_sub(2)
+                .min(inner.height.saturating_sub(4).saturating_mul(2))
+                as usize)
+                .min(COVER_SIDE);
+            let side = side - (side % 2);
+            let png = cached.and_then(Option::as_ref).and_then(|c| c.png.as_ref());
+            let inline =
+                png.filter(|_| state.native_covers)
+                    .map(|png| super::graphics::InlineCover {
+                        area: Rect::new(
+                            inner.x + inner.width.saturating_sub(side as u16) / 2,
+                            inner.y,
+                            side as u16,
+                            side as u16 / 2,
+                        ),
+                        png: Arc::clone(png),
+                    });
             let mut lines = Vec::new();
             match cached {
+                Some(Some(_)) if inline.is_some() => {
+                    for _ in 0..(side / 2) {
+                        lines.push(Line::from(""));
+                    }
+                }
                 Some(Some(cover)) => {
-                    let side = (left
-                        .width
-                        .saturating_sub(2)
-                        .min(left.height.saturating_sub(4).saturating_mul(2))
-                        as usize)
-                        .min(COVER_SIDE);
-                    let side = side - (side % 2);
                     if side >= 8 {
                         for y in (0..side).step_by(2) {
                             let mut spans = Vec::new();
@@ -973,11 +992,11 @@ fn draw_album_view(
                         }
                     }
                 }
-                Some(None) => lines.push(Line::from("Sin portada")),
+                Some(None) => lines.push(Line::from(state.tr("Sin portada", "No cover"))),
                 None => lines.push(Line::from(if cover_url.is_some() {
-                    "Cargando portada…"
+                    state.tr("Cargando portada…", "Loading cover…")
                 } else {
-                    "Sin portada"
+                    state.tr("Sin portada", "No cover")
                 })),
             }
             lines.push(Line::from(Span::styled(
@@ -985,17 +1004,11 @@ fn draw_album_view(
                 Style::default().fg(palette.muted),
             )));
             lines.push(Line::from(Span::styled(
-                format!("{} canciones", tracks.len()),
+                format!("{} {}", tracks.len(), state.tr("canciones", "songs")),
                 Style::default().fg(palette.muted),
             )));
-            frame.render_widget(
-                Paragraph::new(lines).block(panel(
-                    palette,
-                    format!(" {} ", safe_text(&album.title)),
-                    false,
-                )),
-                left,
-            );
+            frame.render_widget(Paragraph::new(lines).block(block), left);
+            hits.inline_cover = inline;
 
             let rows = tracks
                 .iter()
@@ -1004,7 +1017,11 @@ fn draw_album_view(
             let mut list_state = ListState::default().with_selected(
                 (!tracks.is_empty()).then_some((*selected).min(tracks.len().saturating_sub(1))),
             );
-            let list_block = panel(palette, " Canciones del álbum ".into(), true);
+            let list_block = panel(
+                palette,
+                format!(" {} ", state.tr("Canciones del álbum", "Album songs")),
+                true,
+            );
             let list_inner = list_block.inner(right);
             frame.render_stateful_widget(
                 List::new(rows)
