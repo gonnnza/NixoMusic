@@ -87,6 +87,20 @@ nixo
 
 Para actualizar el reproductor no hace falta repetir el script: al recompilar con `cargo build --release --features innertube`, `nixo` usa el binario nuevo.
 
+La barra superior muestra **1. Recomendadas**, **2. Descargas**, **3. Buscar**, **4. Ajustes** y **5. Temas**. Recomendadas muestra hasta 20 canciones de YouTube Music: prioriza otros temas de los artistas que ya descargaste, evita repetir tus descargas completas y rellena los espacios con una selección variada. La lista se actualiza después de completar o eliminar descargas en la TUI; también podés actualizarla con `r`. Para abrir tu biblioteca local, elegí **Biblioteca local** en Ajustes (`b`). En las listas, un clic selecciona, la rueda desplaza y un doble clic reproduce la pista.
+
+En Buscar (`3` o `s`), escribí un artista o una canción y pulsá `Enter`. Los resultados de YouTube Music aparecen por páginas, hasta 100 canciones si el proveedor las tiene. Usá `a` para añadir una pista a la cola y `Esc` para volver. `/` sigue filtrando solo la música local.
+
+Para reproducir un resultado, pulsá `Enter` o `p`. También podés abrir la cola con `F4` y elegir una pista. El streaming y las descargas requieren `yt-dlp` y `ffmpeg` en el `PATH` (o `NIXOMUSIC_YTDLP` para indicar otro ejecutable de `yt-dlp`). El audio empieza al llegar los datos, sin guardar una copia en disco salvo que elijas descargarla. Usá `Espacio` para pausar y `F12` o `X` para detener.
+
+Podés agrandar o achicar el panel de portada sin salir de la lista: hacé clic sobre la imagen para alternar el tamaño, usá la rueda sobre la portada o arrastrá el borde que la separa de las canciones. Para guardar una canción que tengas permiso de descargar, pulsá `d` sobre el resultado y confirmá con `Enter`. El archivo queda como `Artista - Canción.mp3`. Si hay portada, queda incrustada y también se guarda como `Artista - Canción.jpg` en la misma carpeta. En `2` podés ver el estado y reproducir el archivo. Para borrar la descarga del disco, seleccionála, hacé clic en **🗑️ Eliminar** o pulsá `Supr`, y confirmá. Si está en curso, pausala primero. Una descarga de YouTube Music se reinicia al reanudarla.
+
+**Multimedia:** `F5` va a la pista anterior, `F6` detiene, `F7` pausa o reanuda y `F8` va a la siguiente. Si `Fn` envía eventos multimedia a la terminal, NixoMusic los interpreta según su función (incluido el volumen); si el sistema los intercepta, usá las `F` sin `Fn` o `N`, `X`, `Espacio` y `n`. Los atajos `F9`–`F12` siguen disponibles. Pulsá `?` para ver la ayuda.
+
+En Linux, la TUI sincroniza el volumen y el silencio con la salida de audio predeterminada mediante PipeWire (`wpctl`) o PulseAudio (`pactl`). `+`, `-` y las teclas multimedia de volumen actúan sobre el sistema. Si ninguno está disponible, se usa el volumen interno del reproductor.
+
+En **Temas** (`5` o `t`), usá `↑`/`↓` para previsualizar **Catppuccin Mocha**, **Tokyo Night** o **Gruvbox Dark**. `Enter` guarda el tema para la próxima sesión. `Esc` cancela sin cambiarlo; también podés ir directamente a otra pestaña con `1`–`4` o haciendo clic en la barra superior.
+
 ### Opciones de línea de comandos
 
 ```bash
