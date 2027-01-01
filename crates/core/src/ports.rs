@@ -22,6 +22,12 @@ pub trait AudioProvider: Send + Sync {
 pub trait PlaybackOutput {
     fn finished(&self) -> bool;
     fn failed(&self) -> bool;
+    fn failure_message(&self) -> Option<&'static str> {
+        None
+    }
+    fn buffering(&self) -> bool {
+        false
+    }
     fn paused(&self) -> bool;
     fn pause(&self, paused: bool);
     fn volume(&self, volume: u8);

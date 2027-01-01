@@ -5,6 +5,9 @@ pub struct QueueEntry {
     pub path: PathBuf,
     pub title: String,
     pub duration_secs: u32,
+    /// Si es true, la ruta es una URL de streaming (YouTube Music / InnerTube)
+    /// Si es false, la ruta es un archivo local
+    pub is_streaming: bool,
 }
 
 /// Una entrada se identifica por su posición en esta sesión, no por la ruta.
@@ -69,6 +72,7 @@ mod tests {
             path: format!("{title}.wav").into(),
             title: title.into(),
             duration_secs: 2,
+            is_streaming: false,
         }
     }
 

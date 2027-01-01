@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 use nixomusic_core::{
     DomainError,
@@ -23,6 +23,7 @@ pub enum Control {
 pub enum Status {
     #[default]
     Stopped,
+    Buffering,
     Playing,
     Paused,
     Failed,
@@ -55,11 +56,11 @@ pub struct PlaybackSession<O> {
     queue: PlaybackQueue,
     snapshot: Snapshot,
     output: Option<O>,
-    start: fn(&Path) -> Result<O, DomainError>,
+    start: fn(&QueueEntry) -> Result<O, DomainError>,
 }
 
 impl<O: PlaybackOutput> PlaybackSession<O> {
-    pub fn new(start: fn(&Path) -> Result<O, DomainError>) -> Self {
+    pub fn new(start: fn(&QueueEntry) -> Result<O, DomainError>) -> Self {
         Self {
             queue: PlaybackQueue::default(),
             snapshot: Snapshot::default(),
@@ -90,18 +91,7 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
                 }
             }
             Control::Toggle => {
-                if let Some(output) = &self.output {
-                    let pause = !output.paused();
-                    output.pause(pause);
-                    self.snapshot.status = if pause {
-                        Status::Paused
-                    } else {
-                        Status::Playing
-                    };
-                } else if let Some(index) = self.queue.current().or_else(|| self.queue.next_index())
-                {
-                    self.play(index);
-                }
+                self.set_paused(self.output.as_ref().is_some_and(|output| !output.paused()));
             }
             Control::Next => self.advance(),
             Control::Previous => {
@@ -119,14 +109,31 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
         }
     }
 
+    fn set_paused(&mut self, paused: bool) {
+        if let Some(output) = &self.output {
+            output.pause(paused);
+            self.snapshot.status = active_status(output);
+        } else if !paused
+            && let Some(index) = self.queue.current().or_else(|| self.queue.next_index())
+        {
+            self.play(index);
+        }
+    }
+
     pub fn tick(&mut self) {
         if let Some(output) = &self.output {
             if output.failed() {
-                self.fail("Se perdió la salida de audio.".into());
+                self.fail(
+                    output
+                        .failure_message()
+                        .unwrap_or("Se perdió la salida de audio.")
+                        .into(),
+                );
             } else if output.finished() {
                 self.advance();
             } else {
                 self.snapshot.position = output.position_secs();
+                self.snapshot.status = active_status(output);
             }
         }
     }
@@ -151,11 +158,11 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
         self.stop();
         self.snapshot.current = Some(index);
         let entry = &self.queue.entries()[index];
-        match (self.start)(&entry.path) {
+        match (self.start)(entry) {
             Ok(output) => {
                 output.volume(self.snapshot.volume);
+                self.snapshot.status = active_status(&output);
                 self.output = Some(output);
-                self.snapshot.status = Status::Playing;
             }
             Err(error) => self.fail(error.to_string()),
         }
@@ -175,6 +182,16 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
     }
 }
 
+fn active_status(output: &impl PlaybackOutput) -> Status {
+    if output.paused() {
+        Status::Paused
+    } else if output.buffering() {
+        Status::Buffering
+    } else {
+        Status::Playing
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,6 +202,7 @@ mod tests {
         finished: Cell<bool>,
         paused: Cell<bool>,
         failed: Cell<bool>,
+        buffering: Cell<bool>,
         volume: Cell<u8>,
     }
 
@@ -194,6 +212,9 @@ mod tests {
         }
         fn failed(&self) -> bool {
             self.failed.get()
+        }
+        fn buffering(&self) -> bool {
+            self.buffering.get()
         }
         fn paused(&self) -> bool {
             self.paused.get()
@@ -214,14 +235,19 @@ mod tests {
             path: title.into(),
             title: title.into(),
             duration_secs: 5,
+            is_streaming: false,
         }
     }
 
-    fn start(path: &Path) -> Result<Simulated, DomainError> {
-        if path == Path::new("missing") {
+    fn start(entry: &QueueEntry) -> Result<Simulated, DomainError> {
+        if entry.is_streaming {
+            // Para streaming, simulamos que funciona siempre
+            Ok(Simulated::default())
+        } else if entry.path == std::path::Path::new("missing") {
             return Err(DomainError::StorageError("archivo no disponible".into()));
+        } else {
+            Ok(Simulated::default())
         }
-        Ok(Simulated::default())
     }
 
     #[test]
@@ -266,4 +292,22 @@ mod tests {
         assert_eq!(player.snapshot().status, Status::Failed);
         assert_eq!(player.snapshot().queue.len(), 2);
     }
+
+    #[test]
+    fn reports_buffering_without_overriding_pause() {
+        let mut player = PlaybackSession::new(start);
+        player.control(Control::Play(entry("stream")));
+        player.output.as_ref().unwrap().buffering.set(true);
+        player.tick();
+        assert_eq!(player.snapshot().status, Status::Buffering);
+        player.control(Control::Toggle);
+        player.tick();
+        assert_eq!(player.snapshot().status, Status::Paused);
+        player.control(Control::Toggle);
+        assert_eq!(player.snapshot().status, Status::Buffering);
+        player.output.as_ref().unwrap().buffering.set(false);
+        player.tick();
+        assert_eq!(player.snapshot().status, Status::Playing);
+    }
+
 }

@@ -230,6 +230,7 @@ fn draw_downloads(frame: &mut Frame<'_>, area: Rect, state: &State) {
 
 fn playback_line(snapshot: &Snapshot) -> Line<'static> {
     let status = match snapshot.status {
+        Status::Buffering => "Cargando audio…",
         Status::Playing => "Reproduciendo",
         Status::Paused => "En pausa",
         Status::Stopped => "Detenido",

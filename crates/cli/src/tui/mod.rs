@@ -431,6 +431,7 @@ async fn event_loop(
                             title: download.name.clone(),
                             path,
                             duration_secs: 0,
+                            is_streaming: false,
                         }));
                     }
                 }
@@ -577,6 +578,7 @@ fn playback_control(state: &State, key: KeyCode) -> Option<Control> {
                 title: track.title.clone(),
                 path: PathBuf::from(&track.path),
                 duration_secs: track.duration_secs,
+                is_streaming: false,
             };
             Some(if key == 'a' {
                 Control::Add(entry)

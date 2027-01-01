@@ -1,3 +1,5 @@
+mod streaming;
+
 use std::{
     fs::File,
     path::Path,
@@ -5,70 +7,36 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
 
-use nixomusic_core::{DomainError, ports::PlaybackOutput};
+use nixomusic_core::{DomainError, ports::PlaybackOutput, queue::QueueEntry};
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player};
 
-/// Mantiene vivo el dispositivo mientras se reproduce la pista.
+/// Mantiene vivos la fuente y el dispositivo mientras se reproduce la pista.
 pub struct LocalPlayback {
     player: Player,
     _output: MixerDeviceSink,
     failed: Arc<AtomicBool>,
-}
-
-impl PlaybackOutput for LocalPlayback {
-    fn finished(&self) -> bool {
-        self.is_finished()
-    }
-    fn failed(&self) -> bool {
-        self.has_failed()
-    }
-    fn paused(&self) -> bool {
-        self.is_paused()
-    }
-    fn pause(&self, paused: bool) {
-        self.set_paused(paused);
-    }
-    fn volume(&self, volume: u8) {
-        self.set_volume(volume);
-    }
-    fn position_secs(&self) -> u64 {
-        self.position().as_secs()
-    }
+    stream: Option<streaming::Stream>,
 }
 
 impl LocalPlayback {
-    pub fn start(path: &Path) -> Result<Self, DomainError> {
-        let source = decode(path)?;
-        let failed = Arc::new(AtomicBool::new(false));
-        let callback = Arc::clone(&failed);
-        let mut output = DeviceSinkBuilder::from_default_device()
-            .and_then(|builder| {
-                builder
-                    .with_error_callback(move |_| callback.store(true, Ordering::Relaxed))
-                    .open_sink_or_fallback()
-            })
-            .map_err(|error| {
-                DomainError::StorageError(format!("no se pudo abrir la salida de audio: {error}"))
-            })?;
-        output.log_on_drop(false);
-        let player = Player::connect_new(output.mixer());
-        player.append(source);
-        Ok(Self {
-            player,
-            _output: output,
-            failed,
-        })
-    }
-
     pub fn is_finished(&self) -> bool {
-        self.player.empty()
+        self.player.empty() && self.stream.as_ref().is_none_or(streaming::Stream::finished)
     }
 
     pub fn has_failed(&self) -> bool {
-        self.failed.load(Ordering::Relaxed)
+        self.failure_message().is_some()
+    }
+
+    pub fn failure_message(&self) -> Option<&'static str> {
+        if self.failed.load(Ordering::Relaxed) {
+            Some("Se perdió la salida de audio.")
+        } else {
+            self.stream
+                .as_ref()
+                .and_then(|stream| stream.failure_message(self.is_paused()))
+        }
     }
 
     pub fn is_paused(&self) -> bool {
@@ -83,12 +51,72 @@ impl LocalPlayback {
         }
     }
 
-    pub fn set_volume(&self, volume: u8) {
+    pub fn start(entry: &QueueEntry) -> Result<Self, DomainError> {
+        // Validar el archivo local antes de abrir la salida de audio.
+        let local = if entry.is_streaming {
+            None
+        } else {
+            Some(decode(&entry.path)?)
+        };
+        let failed = Arc::new(AtomicBool::new(false));
+        let callback = Arc::clone(&failed);
+        let mut output = DeviceSinkBuilder::from_default_device()
+            .and_then(|builder| {
+                builder
+                    .with_error_callback(move |_| callback.store(true, Ordering::Relaxed))
+                    .open_sink_or_fallback()
+            })
+            .map_err(|error| {
+                DomainError::StorageError(format!("no se pudo abrir la salida de audio: {error}"))
+            })?;
+        output.log_on_drop(false);
+        let player = Player::connect_new(output.mixer());
+        let stream = if let Some(source) = local {
+            player.append(source);
+            None
+        } else {
+            let (stream, source) = streaming::Stream::open(&entry.path.to_string_lossy())?;
+            player.append(source);
+            Some(stream)
+        };
+        Ok(Self {
+            player,
+            _output: output,
+            failed,
+            stream,
+        })
+    }
+}
+
+impl PlaybackOutput for LocalPlayback {
+    fn finished(&self) -> bool {
+        self.is_finished()
+    }
+    fn failed(&self) -> bool {
+        self.has_failed()
+    }
+    fn failure_message(&self) -> Option<&'static str> {
+        LocalPlayback::failure_message(self)
+    }
+    fn buffering(&self) -> bool {
+        self.stream
+            .as_ref()
+            .is_some_and(streaming::Stream::buffering)
+    }
+    fn paused(&self) -> bool {
+        self.is_paused()
+    }
+    fn pause(&self, paused: bool) {
+        self.set_paused(paused);
+    }
+    fn volume(&self, volume: u8) {
         self.player.set_volume(f32::from(volume) / 100.0);
     }
-
-    pub fn position(&self) -> Duration {
-        self.player.get_pos()
+    fn position_secs(&self) -> u64 {
+        self.stream.as_ref().map_or_else(
+            || self.player.get_pos().as_secs(),
+            streaming::Stream::position_secs,
+        )
     }
 }
 

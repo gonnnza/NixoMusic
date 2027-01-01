@@ -9,6 +9,7 @@ mod remote;
 mod tui;
 
 use std::io::IsTerminal;
+use std::path::Path;
 
 use clap::{CommandFactory, Parser};
 use nixomusic_app::usecases::audit::audit;
@@ -32,7 +33,13 @@ async fn main() -> std::process::ExitCode {
 
     let format = cli.format;
     let result = if let Some(Commands::Play { path }) = &cli.command {
-        play(path).await
+        let entry = nixomusic_core::queue::QueueEntry {
+            path: path.clone(),
+            title: Path::new(path).file_stem().unwrap_or_default().to_string_lossy().to_string(),
+            duration_secs: 180, // default
+            is_streaming: false,
+        };
+        play(&entry).await
     } else if matches!(
         &cli.command,
         Some(Commands::Metadata { .. } | Commands::Download { .. } | Commands::Plugin { .. })
@@ -63,8 +70,8 @@ async fn main() -> std::process::ExitCode {
     std::process::ExitCode::from(code as u8)
 }
 
-async fn play(path: &std::path::Path) -> Result<i32, DomainError> {
-    let playback = nixomusic_io::playback::LocalPlayback::start(path)?;
+async fn play(entry: &nixomusic_core::queue::QueueEntry) -> Result<i32, DomainError> {
+    let playback = nixomusic_io::playback::LocalPlayback::start(entry)?;
     let mut ticks = tokio::time::interval(std::time::Duration::from_millis(40));
     let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
