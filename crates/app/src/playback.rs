@@ -13,9 +13,12 @@ pub enum Control {
     Select(usize),
     Remove(usize),
     Toggle,
+    Pause,
+    Resume,
     Next,
     Previous,
     Volume(i8),
+    ToggleMute,
     Stop,
 }
 
@@ -56,6 +59,7 @@ pub struct PlaybackSession<O> {
     queue: PlaybackQueue,
     snapshot: Snapshot,
     output: Option<O>,
+    remembered_volume: u8,
     start: fn(&QueueEntry) -> Result<O, DomainError>,
 }
 
@@ -65,6 +69,7 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
             queue: PlaybackQueue::default(),
             snapshot: Snapshot::default(),
             output: None,
+            remembered_volume: Snapshot::default().volume,
             start,
         }
     }
@@ -93,6 +98,8 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
             Control::Toggle => {
                 self.set_paused(self.output.as_ref().is_some_and(|output| !output.paused()));
             }
+            Control::Pause => self.set_paused(true),
+            Control::Resume => self.set_paused(false),
             Control::Next => self.advance(),
             Control::Previous => {
                 if let Some(index) = self.queue.current() {
@@ -100,11 +107,13 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
                 }
             }
             Control::Volume(delta) => {
-                self.snapshot.volume = self.snapshot.volume.saturating_add_signed(delta).min(100);
-                if let Some(output) = &self.output {
-                    output.volume(self.snapshot.volume);
-                }
+                self.set_volume(self.snapshot.volume.saturating_add_signed(delta).min(100));
             }
+            Control::ToggleMute => self.set_volume(if self.snapshot.volume == 0 {
+                self.remembered_volume
+            } else {
+                0
+            }),
             Control::Stop => self.stop(),
         }
     }
@@ -117,6 +126,16 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
             && let Some(index) = self.queue.current().or_else(|| self.queue.next_index())
         {
             self.play(index);
+        }
+    }
+
+    fn set_volume(&mut self, volume: u8) {
+        self.snapshot.volume = volume;
+        if volume != 0 {
+            self.remembered_volume = volume;
+        }
+        if let Some(output) = &self.output {
+            output.volume(volume);
         }
     }
 
@@ -310,4 +329,20 @@ mod tests {
         assert_eq!(player.snapshot().status, Status::Playing);
     }
 
+    #[test]
+    fn dedicated_multimedia_controls_do_not_toggle_pause_or_forget_volume() {
+        let mut player = PlaybackSession::new(start);
+        player.control(Control::Add(entry("track")));
+        player.control(Control::Resume);
+        player.control(Control::Resume);
+        assert_eq!(player.snapshot().status, Status::Playing);
+        player.control(Control::Pause);
+        player.control(Control::Pause);
+        assert_eq!(player.snapshot().status, Status::Paused);
+        player.control(Control::Volume(-20));
+        player.control(Control::ToggleMute);
+        assert_eq!(player.snapshot().volume, 0);
+        player.control(Control::ToggleMute);
+        assert_eq!(player.snapshot().volume, 55);
+    }
 }

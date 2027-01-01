@@ -15,7 +15,7 @@ use std::{
 
 use crossterm::{
     cursor::Show,
-    event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers},
+    event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers, MediaKeyCode},
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
@@ -43,22 +43,57 @@ pub(crate) fn should_launch(stdin: bool, stdout: bool, no_color: Option<&OsStr>)
     stdin && stdout && no_color != Some(OsStr::new("1"))
 }
 
-struct Screen;
+struct Screen {
+    #[cfg(unix)]
+    enhanced_keys: bool,
+}
 
 impl Screen {
     fn enter() -> io::Result<Self> {
         enable_raw_mode()?;
-        let screen = Self;
+        let mut screen = Self {
+            #[cfg(unix)]
+            enhanced_keys: false,
+        };
         execute!(io::stdout(), EnterAlternateScreen)?;
+        #[cfg(unix)]
+        if has_media_key_protocol() {
+            use crossterm::event::{KeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
+            screen.enhanced_keys = execute!(
+                io::stdout(),
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            )
+            .is_ok();
+        }
         Ok(screen)
     }
 }
 
 impl Drop for Screen {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        if self.enhanced_keys {
+            let _ = execute!(io::stdout(), crossterm::event::PopKeyboardEnhancementFlags);
+        }
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
+        let _ = execute!(
+            io::stdout(),
+            LeaveAlternateScreen,
+            Show
+        );
     }
+}
+
+#[cfg(unix)]
+fn has_media_key_protocol() -> bool {
+    let term = std::env::var("TERM").unwrap_or_default();
+    term.starts_with("xterm-kitty")
+        || term.starts_with("xterm-ghostty")
+        || term.starts_with("foot")
+        || matches!(
+            std::env::var("TERM_PROGRAM").as_deref(),
+            Ok("WezTerm" | "ghostty")
+        )
 }
 
 #[derive(Default)]
@@ -282,6 +317,12 @@ async fn event_loop(
             break Ok(());
         }
         dirty = true;
+        if let Some(command) = function_playback(key.code) {
+            if !audio.send(command) {
+                state.message = "El servicio de audio no está disponible.".into();
+            }
+            continue;
+        }
         if let Some(draft) = &mut state.download_draft {
             match key.code {
                 KeyCode::Esc => state.download_draft = None,
@@ -533,6 +574,21 @@ async fn event_loop(
 
 fn read_downloads(root: PathBuf) -> Job {
     spawn_blocking(move || Ok(ResultView::Downloads(DownloadIndex::open(&root)?.list()?)))
+}
+
+fn function_playback(key: KeyCode) -> Option<Control> {
+    Some(match key {
+        KeyCode::F(7 | 9) | KeyCode::Media(MediaKeyCode::PlayPause) => Control::Toggle,
+        KeyCode::F(8 | 10) | KeyCode::Media(MediaKeyCode::TrackNext) => Control::Next,
+        KeyCode::F(5 | 11) | KeyCode::Media(MediaKeyCode::TrackPrevious) => Control::Previous,
+        KeyCode::F(6 | 12) | KeyCode::Media(MediaKeyCode::Stop) => Control::Stop,
+        KeyCode::Media(MediaKeyCode::Play) => Control::Resume,
+        KeyCode::Media(MediaKeyCode::Pause) => Control::Pause,
+        KeyCode::Media(MediaKeyCode::RaiseVolume) => Control::Volume(5),
+        KeyCode::Media(MediaKeyCode::LowerVolume) => Control::Volume(-5),
+        KeyCode::Media(MediaKeyCode::MuteVolume) => Control::ToggleMute,
+        _ => return None,
+    })
 }
 
 fn start_download(
