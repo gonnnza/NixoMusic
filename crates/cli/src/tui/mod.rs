@@ -49,7 +49,10 @@ use nixomusic_io::{
 use ratatui::{Terminal, backend::CrosstermBackend};
 use tokio::task::{JoinHandle, spawn_blocking};
 
-use state::{Browse, DownloadDraft, Overlay, Page, Search, State, local_entry, online_entry};
+use state::{
+    ArtistPane, ArtistProfileState, Browse, DownloadDraft, Overlay, Page, Search, State,
+    local_entry, online_entry,
+};
 use theme::Theme;
 
 pub(crate) fn should_launch(stdin: bool, stdout: bool, no_color: Option<&OsStr>) -> bool {
@@ -122,6 +125,11 @@ enum ResultView {
     Details(Option<Box<TrackDetail>>),
     Downloads(Vec<Download>, Option<&'static str>),
     SongQueued(i64, Vec<Download>),
+    SongsQueued(usize, Vec<Download>),
+    Artist(
+        nixomusic_io::innertube::ArtistRef,
+        Result<nixomusic_io::innertube::ArtistProfile, DomainError>,
+    ),
 }
 
 enum SearchUpdate {
@@ -233,6 +241,13 @@ async fn event_loop(
     let mut cover_job: Option<JoinHandle<(String, Option<Cover>)>> = None;
     let mut autoplay_job: Option<(u64, JoinHandle<Vec<QueueEntry>>)> = None;
     let mut handled_autoplay = None;
+    let mut artist_job: Option<(
+        String,
+        JoinHandle<(
+            nixomusic_io::innertube::ArtistRef,
+            Result<nixomusic_io::innertube::ArtistProfile, DomainError>,
+        )>,
+    )> = None;
     let mut progress: Option<Arc<ScanProgress>> = None;
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(60));
@@ -243,6 +258,20 @@ async fn event_loop(
     let mut dirty = true;
     let mut mouse = mouse::Mouse::default();
     let result = loop {
+        if artist_job.is_none() {
+            if let Some(ArtistProfileState::Loading(artist)) = &state.artist_profile {
+                let artist = artist.clone();
+                let id = artist.id.clone();
+                artist_job = Some((
+                    id,
+                    spawn_blocking(move || {
+                        let result =
+                            Innertube::new().and_then(|client| client.artist_profile(&artist));
+                        (artist, result)
+                    }),
+                ));
+            }
+        }
         if let Some(request) = state.playback.autoplay_request
             && handled_autoplay != Some(request)
             && let Some(seed) = state
@@ -337,9 +366,86 @@ async fn event_loop(
                         }
                     }
                 }
+                Ok(ResultView::SongsQueued(count, downloads)) => {
+                    state.downloads = downloads;
+                    state.message = if count == 0 {
+                        "No había canciones nuevas para descargar.".into()
+                    } else {
+                        format!("{count} canciones en cola · 2. Descargas")
+                    };
+                    state.invalidate_recommendations();
+                    if started_download.is_none() {
+                        if let Some(id) = state
+                            .downloads
+                            .iter()
+                            .find(|d| d.state == "queued" || d.state == "paused")
+                            .map(|d| d.id)
+                        {
+                            match start_download(download_root.clone(), id) {
+                                Ok(active) => {
+                                    if count > 0 {
+                                        state.message = format!(
+                                            "Descargando {count} canciones… · 2. Descargas"
+                                        );
+                                    }
+                                    started_download = Some(active);
+                                }
+                                Err(error) => state.message = ui_error(error).to_string(),
+                            }
+                        }
+                    }
+                }
+                Ok(ResultView::Artist(requested, result)) => {
+                    let same = state.artist_profile.as_ref().is_some_and(|p| {
+                        p.artist().id == requested.id || p.artist().name == requested.name
+                    });
+                    if same {
+                        state.artist_profile = Some(match result {
+                            Ok(profile) => ArtistProfileState::Ready {
+                                profile,
+                                pane: ArtistPane::Songs,
+                                song: 0,
+                                album: 0,
+                            },
+                            Err(error) => ArtistProfileState::Failed {
+                                artist: requested,
+                                error,
+                            },
+                        });
+                    }
+                }
                 Err(error) => state.message = error.to_string(),
             }
             dirty = true;
+        }
+        if artist_job
+            .as_ref()
+            .is_some_and(|(_, handle)| handle.is_finished())
+        {
+            let (_, handle) = artist_job.take().unwrap();
+            match handle.await {
+                Ok((artist, result)) => {
+                    let same = state.artist_profile.as_ref().is_some_and(|p| {
+                        p.artist().id == artist.id || p.artist().name == artist.name
+                    });
+                    if same {
+                        state.artist_profile = Some(match result {
+                            Ok(profile) => ArtistProfileState::Ready {
+                                profile,
+                                pane: ArtistPane::Songs,
+                                song: 0,
+                                album: 0,
+                            },
+                            Err(error) => ArtistProfileState::Failed { artist, error },
+                        });
+                        dirty = true;
+                    }
+                }
+                Err(error) => {
+                    state.message = ui_error(error).to_string();
+                    dirty = true;
+                }
+            }
         }
         if cover_job.is_none()
             && let Some(url) = state
@@ -587,9 +693,10 @@ async fn event_loop(
                     let track = state.download_confirmation.take().unwrap();
                     let root = download_root.clone();
                     job = Some(spawn_blocking(move || {
-                        let index = DownloadIndex::open(&root)?;
-                        let item = crate::downloads::enqueue_song(&index, &track)?;
-                        Ok(ResultView::SongQueued(item.id, index.list()?))
+                        let mut index = DownloadIndex::open(&root)?;
+                        let ids = crate::downloads::enqueue_songs(&mut index, &[track])?;
+                        let id = ids.into_iter().next().unwrap_or(0);
+                        Ok(ResultView::SongQueued(id, index.list()?))
                     }));
                 }
                 _ => {}
@@ -599,6 +706,9 @@ async fn event_loop(
         if let Some((id, _)) = &state.delete_confirmation {
             match key.code {
                 KeyCode::Esc => state.delete_confirmation = None,
+                KeyCode::Enter if *id < 0 => {
+                    state.delete_confirmation = None;
+                }
                 KeyCode::Enter
                     if started_download
                         .as_ref()
@@ -750,6 +860,11 @@ async fn event_loop(
             }
             _ => {}
         }
+        if state.artist_profile.is_some() {
+            if handle_artist_key(&mut state, key.code, &mut job, &download_root, &audio) {
+                continue;
+            }
+        }
         if let Some(command) = playback_control(&state, key.code) {
             let added = match &command {
                 Control::Add(entry) => Some(format!("En cola: {}", entry.title)),
@@ -774,7 +889,7 @@ async fn event_loop(
             state.invalidate_recommendations();
             continue;
         }
-        if state.online_list().is_some() {
+        if state.online_list().is_some() && state.artist_profile.is_none() {
             match key.code {
                 KeyCode::Esc => {
                     state.search = None;
@@ -786,6 +901,16 @@ async fn event_loop(
                         .and_then(Search::selected_track)
                         .cloned();
                     state.message.clear();
+                }
+                KeyCode::Char('o') => {
+                    if let Some(artist) = state.selected_artist_ref() {
+                        if artist.id.is_empty() {
+                            state.message =
+                                "Esta canción no tiene un perfil de artista disponible.".into();
+                        } else {
+                            state.open_artist(artist);
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -800,40 +925,74 @@ async fn event_loop(
             continue;
         }
         if state.downloads_open {
-            let selected = state.downloads.get(state.download_selection);
+            let selected = state.selected_download_row();
             match key.code {
                 KeyCode::Esc | KeyCode::Backspace => state.downloads_open = false,
+                KeyCode::Tab | KeyCode::Char('v') => {
+                    state.download_view = state.download_view.next();
+                    state.download_selection = 0;
+                    state.message = format!("Descargas: {}", state.download_view.label());
+                }
                 KeyCode::Char('a') => {
                     state.download_draft = Some(DownloadDraft::Url(String::new()))
                 }
                 KeyCode::Char('r') if started_download.is_none() => {
-                    if let Some(download) = selected.filter(|entry| entry.state != "complete") {
-                        match start_download(download_root.clone(), download.id) {
-                            Ok(active) => started_download = Some(active),
-                            Err(error) => state.message = error.to_string(),
+                    if let Some(row) = selected.as_ref() {
+                        if let Some(id) = row.ids.iter().copied().find(|id| {
+                            state
+                                .downloads
+                                .iter()
+                                .any(|d| d.id == *id && d.state != "complete")
+                        }) {
+                            match start_download(download_root.clone(), id) {
+                                Ok(active) => started_download = Some(active),
+                                Err(error) => state.message = error.to_string(),
+                            }
                         }
                     }
                 }
                 KeyCode::Char('x') if job.is_none() => {
-                    if let Some(download) = selected {
-                        let id = download.id;
+                    if let Some(row) = selected.as_ref() {
+                        let ids = row.ids.clone();
                         let root = download_root.clone();
                         job = Some(spawn_blocking(move || {
                             let index = DownloadIndex::open(&root)?;
-                            index.request_pause(id)?;
+                            for id in ids {
+                                let _ = index.request_pause(id);
+                            }
                             Ok(ResultView::Downloads(index.list()?, None))
                         }));
                     }
                 }
                 KeyCode::Delete => {
-                    if let Some(download) = selected {
-                        state.delete_confirmation =
-                            Some((download.id, crate::downloads::display_name(download).into()));
+                    if let Some(row) = selected {
+                        if row.ids.len() == 1 {
+                            state.delete_confirmation = Some((row.ids[0], row.label));
+                        } else {
+                            // delete first as representative by cycling through confirm flow not ideal; store special
+                            state.delete_confirmation = Some((-1, row.label));
+                            state.message =
+                                "Eliminá desde la vista Canciones para borrar una por una.".into();
+                        }
                     }
                 }
                 KeyCode::Enter | KeyCode::Char('p') => {
-                    if let Some(command) = play_download(&state, &download_root) {
-                        audio.send(command);
+                    if let Some(row) = selected {
+                        if let Some(id) = row.download_id.or_else(|| {
+                            row.ids.iter().copied().find(|id| {
+                                state
+                                    .downloads
+                                    .iter()
+                                    .any(|d| d.id == *id && d.state == "complete")
+                            })
+                        }) {
+                            if let Some(download) = state.downloads.iter().find(|d| d.id == id) {
+                                let command = play_download_entry(download, &download_root);
+                                if let Some(command) = command {
+                                    audio.send(command);
+                                }
+                            }
+                        }
                     }
                 }
                 _ => {}
@@ -1075,6 +1234,27 @@ fn start_download(root: PathBuf, id: i64) -> std::io::Result<ActiveDownload> {
     })
 }
 
+fn play_download_entry(selected: &Download, root: &std::path::Path) -> Option<Control> {
+    if selected.state != "complete" {
+        return None;
+    }
+    Some(Control::PlayList {
+        selected: 0,
+        entries: vec![QueueEntry {
+            is_streaming: false,
+            title: crate::downloads::display_name(selected).into(),
+            artists: selected
+                .song
+                .as_ref()
+                .and_then(|song| song.artist.as_deref())
+                .map(|artist| artist.split(", ").map(str::to_owned).collect())
+                .unwrap_or_default(),
+            path: crate::downloads::destination(root, selected),
+            duration_secs: 0,
+        }],
+    })
+}
+
 fn play_download(state: &State, root: &std::path::Path) -> Option<Control> {
     let selected = state.downloads.get(state.download_selection)?;
     if selected.state != "complete" {
@@ -1160,6 +1340,189 @@ fn playback_control(state: &State, key: KeyCode) -> Option<Control> {
     }
 }
 
+fn handle_artist_key(
+    state: &mut State,
+    key: KeyCode,
+    job: &mut Option<Job>,
+    download_root: &std::path::Path,
+    audio: &audio::AudioWorker,
+) -> bool {
+    let Some(profile_state) = state.artist_profile.as_mut() else {
+        return false;
+    };
+    match key {
+        KeyCode::Esc | KeyCode::Backspace => {
+            state.artist_profile = None;
+            true
+        }
+        KeyCode::Tab | KeyCode::Char('v') => {
+            if let ArtistProfileState::Ready { pane, .. } = profile_state {
+                *pane = match pane {
+                    ArtistPane::Songs => ArtistPane::Albums,
+                    ArtistPane::Albums => ArtistPane::Songs,
+                };
+            }
+            true
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            move_artist(profile_state, -1);
+            true
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            move_artist(profile_state, 1);
+            true
+        }
+        KeyCode::Enter | KeyCode::Char('p') => {
+            if let ArtistProfileState::Ready {
+                profile,
+                pane,
+                song,
+                ..
+            } = profile_state
+            {
+                if *pane == ArtistPane::Songs {
+                    if let Some(track) = profile.songs.get(*song) {
+                        let _ = audio.send(Control::PlayList {
+                            entries: profile.songs.iter().map(online_entry).collect(),
+                            selected: *song,
+                        });
+                        state.message = format!("Reproduciendo: {}", track.title);
+                    }
+                } else {
+                    // move focus to songs of selected album by loading? keep simple: open first song not available; no-op
+                    state.message =
+                        "Seleccioná una canción o usá d para descargar el álbum.".into();
+                }
+            }
+            true
+        }
+        KeyCode::Char('a') => {
+            if let ArtistProfileState::Ready {
+                profile,
+                pane,
+                song,
+                ..
+            } = profile_state
+            {
+                if *pane == ArtistPane::Songs {
+                    if let Some(track) = profile.songs.get(*song) {
+                        let _ = audio.send(Control::Add(online_entry(track)));
+                        state.message = format!("En cola: {}", track.title);
+                    }
+                }
+            }
+            true
+        }
+        KeyCode::Char('d') => {
+            if job.is_some() {
+                state.message = "Ya hay una operación en curso.".into();
+                return true;
+            }
+            let Some(ArtistProfileState::Ready {
+                profile,
+                pane,
+                song,
+                album,
+            }) = state.artist_profile.as_ref()
+            else {
+                return true;
+            };
+            let root = download_root.to_path_buf();
+            match pane {
+                ArtistPane::Songs => {
+                    if let Some(track) = profile.songs.get(*song).cloned() {
+                        let _ = *album;
+                        *job = Some(spawn_blocking(move || {
+                            let mut index = DownloadIndex::open(&root)?;
+                            let ids = crate::downloads::enqueue_songs(&mut index, &[track])?;
+                            let downloads = index.list()?;
+                            Ok(ResultView::SongsQueued(ids.len(), downloads))
+                        }));
+                    }
+                }
+                ArtistPane::Albums => {
+                    if let Some(album) = profile.albums.get(*album).cloned() {
+                        let artist = profile.artist.clone();
+                        *job = Some(spawn_blocking(move || {
+                            let client = Innertube::new()?;
+                            let tracks = client.album_songs(&album)?;
+                            let mut index = DownloadIndex::open(&root)?;
+                            let ids = crate::downloads::enqueue_songs(&mut index, &tracks)?;
+                            let downloads = index.list()?;
+                            let _ = artist;
+                            Ok(ResultView::SongsQueued(ids.len(), downloads))
+                        }));
+                    }
+                }
+            }
+            true
+        }
+        KeyCode::Char('D') => {
+            if job.is_some() {
+                state.message = "Ya hay una operación en curso.".into();
+                return true;
+            }
+            let tracks = match state.artist_profile.as_ref() {
+                Some(ArtistProfileState::Ready { profile, .. }) => profile.songs.clone(),
+                _ => return true,
+            };
+            let root = download_root.to_path_buf();
+            *job = Some(spawn_blocking(move || {
+                let mut index = DownloadIndex::open(&root)?;
+                let ids = crate::downloads::enqueue_songs(&mut index, &tracks)?;
+                Ok(ResultView::SongsQueued(ids.len(), index.list()?))
+            }));
+            true
+        }
+        KeyCode::Char('A') => {
+            if job.is_some() {
+                state.message = "Ya hay una operación en curso.".into();
+                return true;
+            }
+            let profile = match state.artist_profile.as_ref() {
+                Some(ArtistProfileState::Ready { profile, .. }) => profile.clone(),
+                _ => return true,
+            };
+            let root = download_root.to_path_buf();
+            *job = Some(spawn_blocking(move || {
+                let client = Innertube::new()?;
+                let tracks = client.artist_catalog(profile)?;
+                let mut index = DownloadIndex::open(&root)?;
+                let ids = crate::downloads::enqueue_songs(&mut index, &tracks)?;
+                Ok(ResultView::SongsQueued(ids.len(), index.list()?))
+            }));
+            true
+        }
+        _ => false,
+    }
+}
+
+fn move_artist(profile: &mut ArtistProfileState, delta: isize) {
+    let ArtistProfileState::Ready {
+        profile,
+        pane,
+        song,
+        album,
+    } = profile
+    else {
+        return;
+    };
+    match pane {
+        ArtistPane::Songs => {
+            let len = profile.songs.len();
+            if len > 0 {
+                *song = song.saturating_add_signed(delta).min(len - 1);
+            }
+        }
+        ArtistPane::Albums => {
+            let len = profile.albums.len();
+            if len > 0 {
+                *album = album.saturating_add_signed(delta).min(len - 1);
+            }
+        }
+    }
+}
+
 fn ui_error(error: impl std::fmt::Display) -> DomainError {
     DomainError::StorageError(format!("terminal: {error}"))
 }
@@ -1213,7 +1576,9 @@ mod tests {
                 video_id: title.into(),
                 title: title.into(),
                 artists: vec!["Artista".into()],
+                artist_refs: vec![],
                 album: None,
+                album_id: None,
                 duration_secs: None,
                 thumbnail: None,
                 url: "https://music.youtube.com/watch?v=wU26xVT_vBU".into(),
@@ -1279,7 +1644,9 @@ mod tests {
                     video_id: "wU26xVT_vBU".into(),
                     title: "One More Time".into(),
                     artists: vec!["Daft Punk".into()],
+                    artist_refs: vec![],
                     album: None,
+                    album_id: None,
                     duration_secs: Some(321),
                     thumbnail: None,
                     url: url.into(),

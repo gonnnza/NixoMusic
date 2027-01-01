@@ -12,7 +12,10 @@ use std::sync::Arc;
 
 use super::{
     mouse::{CoverAxis, HitMap, ListId},
-    state::{Browse, DownloadDraft, Overlay, Search, State, detail_fields},
+    state::{
+        ArtistPane, ArtistProfileState, Browse, DownloadDraft, Overlay, Search, State,
+        detail_fields,
+    },
     theme::{Palette, Theme},
 };
 
@@ -53,6 +56,8 @@ pub(super) fn draw(
         draw_themes(frame, body, state.theme, index, &mut hits);
     } else if let Some(Overlay::Help(offset)) = state.overlay {
         draw_help(frame, body, palette, offset);
+    } else if let Some(profile) = &state.artist_profile {
+        draw_artist_profile(frame, body, state, profile, &mut hits);
     } else if let Some(search) = state.online_list() {
         draw_search(frame, body, state, search, &mut hits);
     } else if state.settings_open {
@@ -166,8 +171,10 @@ pub(super) fn draw(
         "Solo si tenés permiso · Enter confirmar · Esc cancelar"
     } else if state.download_draft.is_some() {
         "Enter aceptar · Esc cancelar"
+    } else if state.artist_profile.is_some() {
+        "↑/↓ mover · Tab canciones/álbumes · Enter reproducir · d descargar selección · D todas las canciones · Esc volver"
     } else if state.showing_recommendations() {
-        "Enter reproducir · a añadir a la cola · d descargar · r actualizar"
+        "Enter reproducir · a añadir · o perfil · d descargar · r actualizar"
     } else if let Some(search) = state.online_list() {
         match search {
             Search::Editing(_) => "Enter buscar · Esc volver",
@@ -175,7 +182,7 @@ pub(super) fn draw(
             Search::Complete {
                 result: Ok(tracks), ..
             } if !tracks.is_empty() => {
-                "↑/↓ mover · Enter reproducir · d descargar · rueda sobre la portada para ajustar"
+                "↑/↓ mover · Enter reproducir · o perfil del artista · d descargar · rueda portada"
             }
             Search::Complete { .. } => "3 buscar de nuevo · Esc volver",
         }
@@ -186,7 +193,7 @@ pub(super) fn draw(
     } else if state.details.is_some() {
         "3 buscar · ↑/↓ mover · a añadir · p reproducir · Esc volver"
     } else if state.downloads_open {
-        "Enter reproducir · Supr eliminar · r reanudar · x pausar descarga"
+        "Tab/v vista canciones/álbumes/artistas · Enter reproducir · Supr eliminar · r reanudar · x pausar"
     } else if state.queue_open {
         "3 buscar · j/k mover · Enter reproducir · d quitar · Espacio pausa · F12 detener"
     } else {
@@ -466,8 +473,16 @@ pub(super) const HELP_ROWS: &[(&str, &str)] = &[
         "Cambiar panel · Filtrar biblioteca · Escanear",
     ),
     (
-        "Enter / p · a · d",
-        "Reproducir o abrir · Añadir a cola · Descargar canción",
+        "Enter / p · a · d · o",
+        "Reproducir o abrir · Añadir a cola · Descargar · Perfil del artista",
+    ),
+    (
+        "Tab en perfil/descargas",
+        "Cambiar entre canciones/álbumes o vista de descargas",
+    ),
+    (
+        "D / A en perfil",
+        "Descargar todas las canciones / toda la discografía",
     ),
     ("Supr en Descargas", "Eliminar la descarga seleccionada"),
     (
@@ -691,10 +706,131 @@ fn draw_buttons<'a>(
     );
 }
 
+fn draw_artist_profile(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    _state: &State,
+    profile: &ArtistProfileState,
+    hits: &mut HitMap,
+) {
+    let palette = _state.palette();
+    match profile {
+        ArtistProfileState::Loading(artist) => {
+            frame.render_widget(
+                Paragraph::new(format!("Cargando perfil de {}…", safe_text(&artist.name)))
+                    .wrap(Wrap { trim: true })
+                    .block(panel(palette, " Artista ".into(), true)),
+                area,
+            );
+        }
+        ArtistProfileState::Failed { artist, error } => {
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "No se pudo cargar «{}»: {}",
+                    safe_text(&artist.name),
+                    safe_text(&error.to_string())
+                ))
+                .wrap(Wrap { trim: true })
+                .block(panel(palette, " Artista ".into(), true)),
+                area,
+            );
+        }
+        ArtistProfileState::Ready {
+            profile,
+            pane,
+            song,
+            album,
+        } => {
+            let [left, right] =
+                Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)])
+                    .areas(area);
+            let song_title = format!(
+                " Canciones ({}){} ",
+                profile.songs.len(),
+                if *pane == ArtistPane::Songs {
+                    " · activa"
+                } else {
+                    ""
+                }
+            );
+            let album_title = format!(
+                " Álbumes ({}){} ",
+                profile.albums.len(),
+                if *pane == ArtistPane::Albums {
+                    " · activa"
+                } else {
+                    ""
+                }
+            );
+            let song_rows = profile
+                .songs
+                .iter()
+                .map(|t| track_row(palette, &t.title, &t.artists, t.duration_secs))
+                .collect::<Vec<_>>();
+            let mut song_state = ListState::default().with_selected(
+                (!profile.songs.is_empty())
+                    .then_some((*song).min(profile.songs.len().saturating_sub(1))),
+            );
+            let song_block = panel(palette, song_title, *pane == ArtistPane::Songs);
+            let song_inner = song_block.inner(left);
+            frame.render_stateful_widget(
+                List::new(song_rows)
+                    .block(song_block)
+                    .highlight_symbol("› ")
+                    .highlight_style(track_selection(palette)),
+                left,
+                &mut song_state,
+            );
+            hits.list(
+                song_inner,
+                ListId::ArtistSongs,
+                song_state.offset(),
+                profile.songs.len(),
+            );
+
+            let album_rows = profile
+                .albums
+                .iter()
+                .map(|a| {
+                    ListItem::new(Line::from(vec![
+                        Span::styled(safe_text(&a.title), Style::default().fg(palette.text)),
+                        Span::styled(
+                            format!(" · {}", safe_text(&a.artist)),
+                            Style::default().fg(palette.muted),
+                        ),
+                    ]))
+                })
+                .collect::<Vec<_>>();
+            let mut album_state = ListState::default().with_selected(
+                (!profile.albums.is_empty())
+                    .then_some((*album).min(profile.albums.len().saturating_sub(1))),
+            );
+            let album_block = panel(palette, album_title, *pane == ArtistPane::Albums);
+            let album_inner = album_block.inner(right);
+            frame.render_stateful_widget(
+                List::new(album_rows)
+                    .block(album_block)
+                    .highlight_symbol("› ")
+                    .highlight_style(track_selection(palette)),
+                right,
+                &mut album_state,
+            );
+            hits.list(
+                album_inner,
+                ListId::ArtistAlbums,
+                album_state.offset(),
+                profile.albums.len(),
+            );
+        }
+    }
+}
+
 fn draw_downloads(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut HitMap) {
     let palette = state.palette();
-    let block = panel(palette, " Descargas offline ".into(), true);
-    if state.downloads.is_empty() {
+    let title = format!(" Descargas · {} ", state.download_view.label());
+    let block = panel(palette, title, true);
+    let rows_data = state.download_rows();
+    if rows_data.is_empty() {
         frame.render_widget(
             Paragraph::new("Sin descargas. Con 3 buscá una canción y usá d para descargarla. Con a podés añadir una URL directa.")
                 .wrap(Wrap { trim: true })
@@ -704,17 +840,17 @@ fn draw_downloads(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut H
         return;
     }
     let capacity = usize::from(area.height.saturating_sub(2)).max(1);
-    let current = state.download_selection;
+    let current = state
+        .download_selection
+        .min(rows_data.len().saturating_sub(1));
     let start = current / capacity * capacity;
-    let rows = state
-        .downloads
+    let rows = rows_data
         .iter()
         .skip(start)
         .take(capacity)
         .map(|item| {
             let status = match item.state.as_str() {
                 "queued" => "En cola",
-                "running" if item.pause_requested => "Pausando",
                 "running" => "En curso",
                 "paused" => "Pausada",
                 "complete" => "Completa",
@@ -733,10 +869,7 @@ fn draw_downloads(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut H
             };
             ListItem::new(Line::from(vec![
                 Span::styled(format!("{status} · "), Style::default().fg(color)),
-                Span::raw(format!(
-                    "{}{error}",
-                    safe_text(crate::downloads::display_name(item))
-                )),
+                Span::raw(format!("{}{error}", safe_text(&item.label))),
             ]))
         })
         .collect::<Vec<_>>();
@@ -754,7 +887,7 @@ fn draw_downloads(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut H
         inner,
         ListId::Downloads,
         start + list_state.offset(),
-        state.downloads.len(),
+        rows_data.len(),
     );
 }
 
@@ -1114,7 +1247,9 @@ mod tests {
             video_id: "wU26xVT_vBU".into(),
             title: "One More Time".into(),
             artists: vec![],
+            artist_refs: vec![],
             album: None,
+            album_id: None,
             duration_secs: None,
             thumbnail: None,
             url: "https://music.youtube.com/watch?v=wU26xVT_vBU".into(),
@@ -1308,7 +1443,9 @@ mod tests {
                     video_id: "wU26xVT_vBU".into(),
                     title: "One More Time".into(),
                     artists: vec![],
+                    artist_refs: vec![],
                     album: None,
+                    album_id: None,
                     duration_secs: None,
                     thumbnail: Some(url.clone()),
                     url: "https://music.youtube.com/watch?v=wU26xVT_vBU".into(),
@@ -1466,7 +1603,9 @@ mod tests {
                     video_id: i.to_string(),
                     title: format!("Pista {i}"),
                     artists: vec!["Único".into()],
+                    artist_refs: vec![],
                     album: None,
+                    album_id: None,
                     duration_secs: Some(179),
                     thumbnail: None,
                     url: String::new(),

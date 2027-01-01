@@ -5,7 +5,7 @@ use nixomusic_app::playback::Snapshot;
 use nixomusic_catalog::{TrackDetail, TrackSummary, downloads::Download};
 use nixomusic_core::normalize_text;
 use nixomusic_core::{DomainError, queue::QueueEntry};
-use nixomusic_io::innertube::{Cover, InnertubeTrack};
+use nixomusic_io::innertube::{ArtistProfile, ArtistRef, Cover, InnertubeTrack};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Browse {
@@ -23,6 +23,62 @@ pub(super) enum Page {
     Queue,
     Downloads,
     Settings,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum DownloadView {
+    #[default]
+    Songs,
+    Albums,
+    Artists,
+}
+
+impl DownloadView {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Songs => "Canciones",
+            Self::Albums => "Álbumes",
+            Self::Artists => "Artistas",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Songs => Self::Albums,
+            Self::Albums => Self::Artists,
+            Self::Artists => Self::Songs,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ArtistPane {
+    #[default]
+    Songs,
+    Albums,
+}
+
+pub(super) enum ArtistProfileState {
+    Loading(ArtistRef),
+    Ready {
+        profile: ArtistProfile,
+        pane: ArtistPane,
+        song: usize,
+        album: usize,
+    },
+    Failed {
+        artist: ArtistRef,
+        error: DomainError,
+    },
+}
+
+impl ArtistProfileState {
+    pub fn artist(&self) -> &ArtistRef {
+        match self {
+            Self::Loading(artist) | Self::Failed { artist, .. } => artist,
+            Self::Ready { profile, .. } => &profile.artist,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -149,6 +205,112 @@ pub(super) fn online_entry(track: &InnertubeTrack) -> QueueEntry {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct DownloadRow {
+    pub label: String,
+    pub state: String,
+    pub error: Option<String>,
+    pub download_id: Option<i64>,
+    pub ids: Vec<i64>,
+}
+
+impl State {
+    pub fn download_rows(&self) -> Vec<DownloadRow> {
+        match self.download_view {
+            DownloadView::Songs => self
+                .downloads
+                .iter()
+                .map(|d| DownloadRow {
+                    label: crate::downloads::display_name(d).into(),
+                    state: d.state.clone(),
+                    error: d.error.clone(),
+                    download_id: Some(d.id),
+                    ids: vec![d.id],
+                })
+                .collect(),
+            DownloadView::Albums => {
+                let mut groups: BTreeMap<String, DownloadRow> = BTreeMap::new();
+                for d in &self.downloads {
+                    let name = d
+                        .song
+                        .as_ref()
+                        .and_then(|s| s.album.clone())
+                        .or_else(|| {
+                            d.song.as_ref().and_then(|s| {
+                                s.title
+                                    .rsplit_once(" - ")
+                                    .map(|_| "Álbum desconocido".to_string())
+                            })
+                        })
+                        .unwrap_or_else(|| "Sin álbum".into());
+                    let artist = d
+                        .song
+                        .as_ref()
+                        .and_then(|s| s.artist.clone())
+                        .unwrap_or_default();
+                    let key = format!("{}\0{}", name.to_lowercase(), artist.to_lowercase());
+                    let row = groups.entry(key).or_insert_with(|| DownloadRow {
+                        label: if artist.is_empty() {
+                            name.clone()
+                        } else {
+                            format!("{artist} — {name}")
+                        },
+                        state: d.state.clone(),
+                        error: None,
+                        download_id: None,
+                        ids: Vec::new(),
+                    });
+                    row.ids.push(d.id);
+                    row.state = merge_state(&row.state, &d.state);
+                }
+                groups.into_values().collect()
+            }
+            DownloadView::Artists => {
+                let mut groups: BTreeMap<String, DownloadRow> = BTreeMap::new();
+                for d in &self.downloads {
+                    let name = d
+                        .song
+                        .as_ref()
+                        .and_then(|s| s.artist.clone())
+                        .unwrap_or_else(|| "Artista desconocido".into());
+                    let key = name.to_lowercase();
+                    let row = groups.entry(key).or_insert_with(|| DownloadRow {
+                        label: name.clone(),
+                        state: d.state.clone(),
+                        error: None,
+                        download_id: None,
+                        ids: Vec::new(),
+                    });
+                    row.ids.push(d.id);
+                    row.state = merge_state(&row.state, &d.state);
+                }
+                groups.into_values().collect()
+            }
+        }
+    }
+
+    pub fn selected_download_row(&self) -> Option<DownloadRow> {
+        let rows = self.download_rows();
+        rows.get(self.download_selection).cloned()
+    }
+}
+
+fn merge_state(current: &str, next: &str) -> String {
+    let rank = |s: &str| match s {
+        "running" => 0,
+        "queued" => 1,
+        "paused" => 2,
+        "failed" => 3,
+        "complete" => 4,
+        _ => 5,
+    };
+    if rank(next) < rank(current) {
+        next.into()
+    } else {
+        current.into()
+    }
+}
+
 pub(super) fn local_entry(track: &TrackSummary) -> QueueEntry {
     QueueEntry {
         title: track.title.clone(),
@@ -217,9 +379,11 @@ pub(super) struct State {
     pub downloads_open: bool,
     pub downloads: Vec<Download>,
     pub download_selection: usize,
+    pub download_view: DownloadView,
     pub download_draft: Option<DownloadDraft>,
     pub settings_open: bool,
     pub settings: Vec<(String, String)>,
+    pub artist_profile: Option<ArtistProfileState>,
 }
 
 impl State {
@@ -238,6 +402,7 @@ impl State {
         self.download_draft = None;
         self.download_confirmation = None;
         self.delete_confirmation = None;
+        self.artist_profile = None;
         if page == Page::Search {
             self.edit_search();
             return;
@@ -258,6 +423,36 @@ impl State {
                 self.downloads_open = matches!(page, Page::Downloads);
                 self.settings_open = matches!(page, Page::Settings);
             }
+        }
+    }
+
+    pub fn open_artist(&mut self, artist: ArtistRef) {
+        self.artist_profile = Some(ArtistProfileState::Loading(artist));
+        self.message.clear();
+    }
+
+    pub fn selected_artist_ref(&self) -> Option<ArtistRef> {
+        let track = self.online_list()?.selected_track()?;
+        track.artist_refs.first().cloned().or_else(|| {
+            let name = track.artists.first()?.trim();
+            (!name.is_empty()).then(|| ArtistRef {
+                id: String::new(),
+                name: name.into(),
+            })
+        })
+    }
+
+    pub fn artist_ready(&self) -> Option<&ArtistProfile> {
+        match self.artist_profile.as_ref()? {
+            ArtistProfileState::Ready { profile, .. } => Some(profile),
+            _ => None,
+        }
+    }
+
+    pub fn artist_ready_mut(&mut self) -> Option<&mut ArtistProfileState> {
+        match self.artist_profile.as_mut()? {
+            ready @ ArtistProfileState::Ready { .. } => Some(ready),
+            _ => None,
         }
     }
 

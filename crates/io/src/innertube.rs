@@ -23,6 +23,9 @@ use reqwest::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
+mod library;
+pub use library::{Album, ArtistProfile, ArtistRef};
+
 const ENDPOINT: &str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
 const DEFAULT_CLIENT_VERSION: &str = "1.20250310.01.00";
 // Filtro «Canciones»; la búsqueda general también devuelve tarjetas y artistas.
@@ -205,7 +208,9 @@ pub struct InnertubeTrack {
     pub video_id: String,
     pub title: String,
     pub artists: Vec<String>,
+    pub artist_refs: Vec<ArtistRef>,
     pub album: Option<String>,
+    pub album_id: Option<String>,
     pub duration_secs: Option<u64>,
     pub thumbnail: Option<String>,
     pub url: String,
@@ -266,7 +271,25 @@ impl Innertube {
         if limit == 0 {
             return Ok(());
         }
-        let context = json!({
+        let context = self.context();
+        let first = self.request(
+            ENDPOINT,
+            &json!({
+                "context": &context,
+                "query": query,
+                "params": SONGS_FILTER
+            }),
+        )?;
+        collect_pages(first, usize::from(limit), &mut on_page, |token| {
+            self.request(
+                ENDPOINT,
+                &json!({ "context": &context, "continuation": opaque_param(token) }),
+            )
+        })
+    }
+
+    fn context(&self) -> Value {
+        json!({
                 "client": {
                     "clientName": "WEB_REMIX",
                     "clientVersion": self.client_version,
@@ -275,28 +298,15 @@ impl Innertube {
                     "platform": "DESKTOP",
                     "userAgent": BROWSER_UA
                 }
-        });
-        let first = self.request_search(&json!({
-            "context": &context,
-            "query": query,
-            "params": SONGS_FILTER
-        }))?;
-        collect_pages(first, usize::from(limit), &mut on_page, |token| {
-            // InnerTube serializa los tokens de continuación escapados para URLs.
-            let token = token
-                .replace("%3D", "=")
-                .replace("%2B", "+")
-                .replace("%2F", "/");
-            self.request_search(&json!({ "context": &context, "continuation": token }))
         })
     }
 
-    fn request_search(&self, body: &Value) -> Result<Value, DomainError> {
+    fn request(&self, endpoint: &'static str, body: &Value) -> Result<Value, DomainError> {
         let body_bytes = serde_json::to_vec(body)
             .map_err(|_| error("no se pudo preparar la consulta InnerTube"))?;
         let response = self
             .http
-            .post(ENDPOINT)
+            .post(endpoint)
             .header(CONTENT_TYPE, "application/json")
             .header(USER_AGENT, BROWSER_UA)
             .header(ACCEPT_LANGUAGE, format!("{},en;q=0.8", self.hl))
@@ -316,12 +326,27 @@ impl Innertube {
         if !(200..300).contains(&status) {
             return Err(error("respuesta inesperada de InnerTube"));
         }
-        let bytes = response
-            .bytes()
+        const MAX_RESPONSE: u64 = 8 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        response
+            .take(MAX_RESPONSE + 1)
+            .read_to_end(&mut bytes)
             .map_err(|_| error("no se pudo leer la respuesta InnerTube"))?;
+        if bytes.len() as u64 > MAX_RESPONSE {
+            return Err(error(
+                "la respuesta de InnerTube supera el límite permitido",
+            ));
+        }
         serde_json::from_slice(&bytes)
             .map_err(|_| error("respuesta InnerTube con formato inesperado"))
     }
+}
+
+fn opaque_param(value: &str) -> String {
+    value
+        .replace("%3D", "=")
+        .replace("%2B", "+")
+        .replace("%2F", "/")
 }
 
 impl RemoteMetadataProvider for Innertube {
@@ -363,13 +388,16 @@ fn text(node: &Value) -> Option<String> {
 }
 
 fn column_text(renderer: &Value, index: usize) -> Option<String> {
-    let column = renderer
+    text(column_node(renderer, index)?)
+}
+
+fn column_node(renderer: &Value, index: usize) -> Option<&Value> {
+    renderer
         .get("flexColumns")?
         .as_array()?
         .get(index)?
         .get("musicResponsiveListItemFlexColumnRenderer")?
-        .get("text")?;
-    text(column)
+        .get("text")
 }
 
 fn fixed_column_text(renderer: &Value) -> Option<String> {
@@ -420,7 +448,18 @@ fn parse_renderer(renderer: &Value) -> Option<InnertubeTrack> {
         .filter(|(_, last)| last.contains(':'))
         .and_then(|(metadata, last)| Some((metadata, Some(parse_duration(last)?))))
         .unwrap_or((&second, None));
-    let (artists, album) = split_second_column(metadata);
+    let (mut artists, mut album) = split_second_column(metadata);
+    let artist_refs = column_node(renderer, 1).map_or_else(Vec::new, library::artist_links);
+    if !artist_refs.is_empty() {
+        artists = artist_refs
+            .iter()
+            .map(|artist| artist.name.clone())
+            .collect();
+    }
+    let album_link = column_node(renderer, 1).and_then(library::album_link);
+    if let Some((_, name)) = &album_link {
+        album = Some(name.clone());
+    }
     let duration = fixed_column_text(renderer)
         .and_then(|value| parse_duration(&value))
         .or(inline_duration);
@@ -443,7 +482,9 @@ fn parse_renderer(renderer: &Value) -> Option<InnertubeTrack> {
         video_id,
         title,
         artists,
+        artist_refs,
         album,
+        album_id: album_link.map(|(id, _)| id),
         duration_secs: duration,
         thumbnail,
     })

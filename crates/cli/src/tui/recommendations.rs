@@ -323,7 +323,9 @@ fn curated() -> Vec<InnertubeTrack> {
         .map(|&(title, artist, id, duration)| InnertubeTrack {
             title: title.into(),
             artists: vec![artist.into()],
+            artist_refs: vec![],
             album: None,
+            album_id: None,
             video_id: id.into(),
             duration_secs: Some(duration),
             thumbnail: Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")),
@@ -342,7 +344,9 @@ mod tests {
             video_id: id.into(),
             title: title.into(),
             artists: vec![artist.into()],
+            artist_refs: vec![],
             album: None,
+            album_id: None,
             duration_secs: None,
             thumbnail: None,
             url: format!("https://music.youtube.com/watch?v={id}"),
@@ -364,7 +368,9 @@ mod tests {
                     &DownloadSong {
                         title: "Tema".into(),
                         artist: Some(artist.into()),
+                        artists: vec![artist.into()],
                         album: None,
+                        album_id: None,
                         thumbnail: None,
                     },
                 )

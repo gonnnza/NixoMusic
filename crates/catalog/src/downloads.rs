@@ -11,7 +11,11 @@ const FIELDS: &str =
 pub struct DownloadSong {
     pub title: String,
     pub artist: Option<String>,
+    #[serde(default)]
+    pub artists: Vec<String>,
     pub album: Option<String>,
+    #[serde(default)]
+    pub album_id: Option<String>,
     pub thumbnail: Option<String>,
 }
 
@@ -95,6 +99,46 @@ impl DownloadIndex {
     ) -> Result<Download, DomainError> {
         let metadata = serde_json::to_string(song).map_err(storage)?;
         self.insert(name, url, Some(&metadata))
+    }
+
+    /// Encola un lote atómico sin duplicar las canciones que ya están en el índice.
+    /// Los identificadores devueltos son transferencias pendientes que pueden iniciarse.
+    pub fn enqueue_song_batch(
+        &mut self,
+        songs: &[(String, String, DownloadSong)],
+    ) -> Result<Vec<i64>, DomainError> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage)?;
+        let mut ids = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (name, url, song) in songs {
+            if !seen.insert(url) {
+                continue;
+            }
+            let existing = tx.query_row(
+                "SELECT id, state FROM download WHERE url=?1
+                 ORDER BY CASE state WHEN 'complete' THEN 0 WHEN 'running' THEN 1 ELSE 2 END, id LIMIT 1",
+                [url],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            ).optional().map_err(storage)?;
+            if let Some((id, state)) = existing {
+                if state != "complete" && state != "running" {
+                    ids.push(id);
+                }
+                continue;
+            }
+            let metadata = serde_json::to_string(song).map_err(storage)?;
+            tx.execute(
+                "INSERT INTO download(name, url, song_metadata) VALUES (?1,?2,?3)",
+                params![name, url, metadata],
+            )
+            .map_err(storage)?;
+            ids.push(tx.last_insert_rowid());
+        }
+        tx.commit().map_err(storage)?;
+        Ok(ids)
     }
 
     fn insert(
@@ -252,7 +296,9 @@ mod tests {
         let song = DownloadSong {
             title: "Canción".into(),
             artist: Some("Intérprete".into()),
+            artists: vec!["Intérprete".into()],
             album: None,
+            album_id: None,
             thumbnail: Some("https://i.ytimg.com/cover.jpg".into()),
         };
         let queued = index

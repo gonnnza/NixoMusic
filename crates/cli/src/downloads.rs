@@ -117,21 +117,35 @@ pub fn remove(root: &Path, index: &DownloadIndex, id: i64) -> Result<(), DomainE
     index.remove(id)
 }
 
-pub fn enqueue_song(
-    index: &DownloadIndex,
-    track: &InnertubeTrack,
-) -> Result<Download, DomainError> {
+pub fn enqueue_songs(
+    index: &mut DownloadIndex,
+    tracks: &[InnertubeTrack],
+) -> Result<Vec<i64>, DomainError> {
+    let songs = tracks
+        .iter()
+        .map(song_download)
+        .collect::<Result<Vec<_>, _>>()?;
+    index.enqueue_song_batch(&songs)
+}
+
+fn song_download(track: &InnertubeTrack) -> Result<(String, String, DownloadSong), DomainError> {
     youtube_video_id(&track.url)
         .ok_or_else(|| DomainError::ConfigError("URL de YouTube Music inválida".into()))?;
     let song = DownloadSong {
         title: song_text(&track.title).unwrap_or_else(|| "Canción".into()),
         artist: song_text(&track.artists.join(", ")),
+        artists: track
+            .artists
+            .iter()
+            .filter_map(|artist| song_text(artist))
+            .collect(),
         album: track.album.as_deref().and_then(song_text),
+        album_id: track.album_id.clone(),
         thumbnail: track.thumbnail.clone(),
     };
     let name = song_filename(&song);
     validate_name(&name)?;
-    index.enqueue_song(&name, &track.url, &song)
+    Ok((name, track.url.clone(), song))
 }
 
 fn prefix(value: &str, max_bytes: usize) -> &str {
@@ -441,7 +455,9 @@ mod tests {
                 &DownloadSong {
                     title: "Canción".into(),
                     artist: Some("Artista".into()),
+                    artists: vec!["Artista".into()],
                     album: None,
+                    album_id: None,
                     thumbnail: Some("https://i.ytimg.com/vi/wU26xVT_vBU/hqdefault.jpg".into()),
                 },
             )
@@ -493,17 +509,20 @@ mod tests {
     #[test]
     fn song_downloads_use_only_a_safe_artist_and_title_in_the_filename() {
         let root = tempfile::tempdir().unwrap();
-        let index = DownloadIndex::open(root.path()).unwrap();
+        let mut index = DownloadIndex::open(root.path()).unwrap();
         let track = InnertubeTrack {
             title: "Canción / acústica".into(),
             artists: vec!["Björk".into(), "José González".into()],
+            artist_refs: vec![],
             video_id: "wU26xVT_vBU".into(),
             url: "https://music.youtube.com/watch?v=wU26xVT_vBU".into(),
             album: None,
+            album_id: None,
             duration_secs: None,
             thumbnail: None,
         };
-        let queued = enqueue_song(&index, &track).unwrap();
+        let ids = enqueue_songs(&mut index, std::slice::from_ref(&track)).unwrap();
+        let queued = index.get(ids[0]).unwrap();
         assert_eq!(queued.name, "Björk, José González - Canción acústica.mp3");
         assert_eq!(queued.song.unwrap().title, "Canción / acústica");
         assert!(!queued.name.contains(&track.video_id));

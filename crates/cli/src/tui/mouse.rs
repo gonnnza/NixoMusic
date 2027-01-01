@@ -13,6 +13,8 @@ pub(super) enum ListId {
     Queue,
     Downloads,
     Themes,
+    ArtistSongs,
+    ArtistAlbums,
 }
 
 impl ListId {
@@ -20,6 +22,7 @@ impl ListId {
         match self {
             Self::Tracks => KeyCode::Char('p'),
             Self::Groups => KeyCode::Right,
+            Self::ArtistAlbums => KeyCode::Tab,
             _ => KeyCode::Enter,
         }
     }
@@ -35,6 +38,14 @@ impl ListId {
                 Some(Overlay::Themes(index)) => index,
                 _ => 0,
             },
+            Self::ArtistSongs => match &state.artist_profile {
+                Some(super::state::ArtistProfileState::Ready { song, .. }) => *song,
+                _ => 0,
+            },
+            Self::ArtistAlbums => match &state.artist_profile {
+                Some(super::state::ArtistProfileState::Ready { album, .. }) => *album,
+                _ => 0,
+            },
         }
     }
 
@@ -46,8 +57,10 @@ impl ListId {
                 .online_list()
                 .map_or(0, |search| search.result_count()),
             Self::Queue => state.playback.queue.len(),
-            Self::Downloads => state.downloads.len(),
+            Self::Downloads => state.download_rows().len(),
             Self::Themes => super::theme::Theme::ALL.len(),
+            Self::ArtistSongs => state.artist_ready().map_or(0, |p| p.songs.len()),
+            Self::ArtistAlbums => state.artist_ready().map_or(0, |p| p.albums.len()),
         }
     }
 
@@ -75,6 +88,22 @@ impl ListId {
             Self::Queue => state.queue_selection = index,
             Self::Downloads => state.download_selection = index,
             Self::Themes => state.overlay = Some(Overlay::Themes(index)),
+            Self::ArtistSongs => {
+                if let Some(super::state::ArtistProfileState::Ready { pane, song, .. }) =
+                    &mut state.artist_profile
+                {
+                    *pane = super::state::ArtistPane::Songs;
+                    *song = index;
+                }
+            }
+            Self::ArtistAlbums => {
+                if let Some(super::state::ArtistProfileState::Ready { pane, album, .. }) =
+                    &mut state.artist_profile
+                {
+                    *pane = super::state::ArtistPane::Albums;
+                    *album = index;
+                }
+            }
         }
         true
     }
