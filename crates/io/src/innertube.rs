@@ -6,6 +6,7 @@
 
 use std::{
     collections::HashSet,
+    io::{Cursor, Read},
     time::Duration,
 };
 
@@ -14,6 +15,7 @@ use nixomusic_core::{
     online_metadata::{Candidate, RemoteMetadataProvider},
 };
 use reqwest::{
+    Url,
     blocking::Client,
     header::{ACCEPT_LANGUAGE, CONTENT_TYPE, ORIGIN, REFERER, USER_AGENT},
 };
@@ -25,6 +27,134 @@ const DEFAULT_CLIENT_VERSION: &str = "1.20250310.01.00";
 // Filtro «Canciones»; la búsqueda general también devuelve tarjetas y artistas.
 const SONGS_FILTER: &str = "EgWKAQIIAWoKEAkQChAFEAMQBA%3D%3D";
 const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0";
+
+pub const COVER_SIDE: usize = 192;
+pub type Cover = Vec<[u8; 3]>;
+const MAX_COVER_BYTES: u64 = 512 * 1024;
+
+/// Prioriza una imagen de mayor resolución y conserva la miniatura como respaldo.
+pub fn load_cover(raw: &str) -> Option<Cover> {
+    Some(terminal_cover(load_cover_image(raw)?))
+}
+
+/// Portada para etiquetas de audio, sin la reducción a píxeles de la TUI.
+pub fn load_cover_jpeg(raw: &str) -> Option<Vec<u8>> {
+    let image = load_cover_image(raw)?;
+    let image = if image.width().max(image.height()) > 512 {
+        image.resize(512, 512, image::imageops::FilterType::Lanczos3)
+    } else {
+        image
+    };
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90)
+        .encode_image(&image)
+        .ok()?;
+    Some(bytes)
+}
+
+fn load_cover_image(raw: &str) -> Option<image::DynamicImage> {
+    let url = cover_url(raw)?;
+    let client = Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(4))
+        .build()
+        .ok()?;
+    larger_cover_url(&url)
+        .and_then(|larger| fetch_cover(&client, larger))
+        .or_else(|| fetch_cover(&client, url))
+}
+
+fn fetch_cover(client: &Client, url: Url) -> Option<image::DynamicImage> {
+    let response = client.get(url).send().ok()?;
+    if !response.status().is_success()
+        || response
+            .content_length()
+            .is_some_and(|len| len > MAX_COVER_BYTES)
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    response
+        .take(MAX_COVER_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_COVER_BYTES {
+        return None;
+    }
+    decode_cover_image(&bytes)
+}
+
+fn larger_cover_url(url: &Url) -> Option<Url> {
+    let path = url.path();
+    let mut larger = url.clone();
+    match url.host_str()? {
+        "yt3.googleusercontent.com" | "lh3.googleusercontent.com" | "yt3.ggpht.com" => {
+            let (resource, options) = path.rsplit_once('=')?;
+            let mut parts = options.split('-');
+            let width = parts.next()?.strip_prefix('w')?.parse::<u32>().ok()?;
+            let height = parts.next()?.strip_prefix('h')?.parse::<u32>().ok()?;
+            if width.min(height) >= 512 {
+                return None;
+            }
+            larger.set_path(&format!("{resource}=w512-h512-l90-rj"));
+        }
+        "i.ytimg.com" => {
+            let (video, file) = path.strip_prefix("/vi/")?.split_once('/')?;
+            if video.len() != 11
+                || !video
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                || !matches!(file, "default.jpg" | "mqdefault.jpg")
+            {
+                return None;
+            }
+            larger.set_path(&format!("/vi/{video}/hqdefault.jpg"));
+            larger.set_query(None);
+        }
+        _ => return None,
+    }
+    Some(larger)
+}
+
+fn cover_url(raw: &str) -> Option<Url> {
+    let url = Url::parse(raw).ok()?;
+    (url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && matches!(
+            url.host_str(),
+            Some(
+                "i.ytimg.com"
+                    | "yt3.googleusercontent.com"
+                    | "lh3.googleusercontent.com"
+                    | "yt3.ggpht.com"
+            )
+        ))
+    .then_some(url)
+}
+
+fn decode_cover_image(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(2048);
+    limits.max_alloc = Some(16 * 1024 * 1024);
+    reader.limits(limits);
+    reader.decode().ok()
+}
+
+fn terminal_cover(image: image::DynamicImage) -> Cover {
+    let scaled = image.resize_to_fill(
+        COVER_SIDE as u32,
+        COVER_SIDE as u32,
+        image::imageops::FilterType::Lanczos3,
+    );
+    scaled.into_rgb8().pixels().map(|pixel| pixel.0).collect()
+}
 
 fn error(message: &'static str) -> DomainError {
     DomainError::ProviderError {
@@ -423,6 +553,32 @@ mod tests {
     }
 
     #[test]
+    fn covers_are_restricted_to_known_https_hosts() {
+        assert!(cover_url("https://yt3.googleusercontent.com/album=w120-h120").is_some());
+        assert!(cover_url("https://yt3.googleusercontent.com.example.org/album").is_none());
+        assert!(cover_url("http://i.ytimg.com/album").is_none());
+        assert!(cover_url("https://user@i.ytimg.com/album").is_none());
+    }
+
+    #[test]
+    fn prefers_larger_cover_variants_on_the_known_cdns() {
+        let album = cover_url("https://yt3.googleusercontent.com/album=w120-h120-l90-rj").unwrap();
+        assert_eq!(
+            larger_cover_url(&album).unwrap().as_str(),
+            "https://yt3.googleusercontent.com/album=w512-h512-l90-rj"
+        );
+        let video = cover_url("https://i.ytimg.com/vi/wU26xVT_vBU/default.jpg?sqp=small").unwrap();
+        assert_eq!(
+            larger_cover_url(&video).unwrap().as_str(),
+            "https://i.ytimg.com/vi/wU26xVT_vBU/hqdefault.jpg"
+        );
+        let high_res = cover_url("https://lh3.googleusercontent.com/album=w640-h640").unwrap();
+        assert!(larger_cover_url(&high_res).is_none());
+        let unknown_format = cover_url("https://lh3.googleusercontent.com/album=foo").unwrap();
+        assert!(larger_cover_url(&unknown_format).is_none());
+    }
+
+    #[test]
     fn fetches_multiple_pages_until_a_hundred_unique_songs() {
         let mut initial: Value = serde_json::from_str(FIXTURE).unwrap();
         let shelf = initial.pointer_mut(
@@ -468,4 +624,15 @@ mod tests {
         assert_eq!(tracks.last().unwrap().video_id, "99");
     }
 
+    #[test]
+    fn decodes_a_small_cover_and_resizes_for_the_terminal() {
+        let mut bytes = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(16, 12, image::Rgb([8, 9, 10])))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let cover = terminal_cover(decode_cover_image(bytes.get_ref()).unwrap());
+        assert_eq!(cover.len(), COVER_SIDE * COVER_SIDE);
+        assert!(cover.iter().all(|pixel| *pixel == [8, 9, 10]));
+        assert!(decode_cover_image(b"not an image").is_none());
+    }
 }

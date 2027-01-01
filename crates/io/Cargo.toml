@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 nixomusic-core.workspace = true
 dirs.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"], optional = true }
 lofty.workspace = true
 reqwest = { workspace = true, optional = true }
 rodio = { workspace = true, optional = true }
@@ -26,7 +27,7 @@ online-metadata = ["dep:reqwest", "dep:serde_json"]
 downloads = ["dep:reqwest", "dep:same-file", "dep:tempfile"]
 plugins = ["dep:wasmi", "dep:serde_json", "dep:tempfile", "downloads"]
 ytdlp = ["dep:serde_json"]
-innertube = ["dep:reqwest", "dep:serde_json"]
+innertube = ["dep:reqwest", "dep:serde_json", "dep:image"]
 
 [dev-dependencies]
 tempfile.workspace = true
