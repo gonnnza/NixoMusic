@@ -584,12 +584,14 @@ mod tests {
         player.control(Control::Add(entry("good")));
         player.control(Control::Toggle);
         assert_eq!(player.snapshot().status, Status::Retrying);
-        assert!(player
-            .snapshot()
-            .error
-            .as_deref()
-            .unwrap_or_default()
-            .contains("Reintentando"));
+        assert!(
+            player
+                .snapshot()
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Reintentando")
+        );
         player.control(Control::Next);
         assert_eq!(player.snapshot().status, Status::Playing);
         player.output.as_ref().unwrap().failed.set(true);
