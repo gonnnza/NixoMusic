@@ -1026,6 +1026,7 @@ fn playback_line(
             Status::Buffering => ("Cargando audio…", palette.warning),
             Status::Playing => ("Reproduciendo", palette.success),
             Status::Paused => ("En pausa", palette.warning),
+            Status::Retrying => ("Reintentando…", palette.warning),
             Status::Stopped => ("Detenido", palette.muted),
             Status::Failed => ("Error de audio", palette.error),
         }

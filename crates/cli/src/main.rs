@@ -76,26 +76,72 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn play(entry: &nixomusic_core::queue::QueueEntry) -> Result<i32, DomainError> {
-    let playback = nixomusic_io::playback::LocalPlayback::start(entry)?;
-    let mut ticks = tokio::time::interval(std::time::Duration::from_millis(40));
     let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
+    let mut attempt: u32 = 0;
+
     loop {
-        tokio::select! {
-            _ = ticks.tick() => {
-                if playback.has_failed() {
-                    return Err(DomainError::StorageError("se perdió la salida de audio".into()));
-                }
-                if playback.is_finished() {
-                    return Ok(0);
+        attempt = attempt.saturating_add(1);
+        let playback = match nixomusic_io::playback::LocalPlayback::start(entry) {
+            Ok(playback) => playback,
+            Err(error) => {
+                eprintln!("{error}. Reintentando ({attempt})...");
+                let wait = retry_delay(attempt);
+                tokio::select! {
+                    _ = tokio::time::sleep(wait) => continue,
+                    result = &mut interrupt => {
+                        result.map_err(|error| DomainError::StorageError(error.to_string()))?;
+                        return Ok(130);
+                    }
                 }
             }
-            result = &mut interrupt => {
-                result.map_err(|error| DomainError::StorageError(error.to_string()))?;
-                return Ok(130);
+        };
+
+        let mut ticks = tokio::time::interval(std::time::Duration::from_millis(40));
+        let failed = loop {
+            tokio::select! {
+                _ = ticks.tick() => {
+                    if playback.has_failed() {
+                        break Some(
+                            playback
+                                .failure_message()
+                                .unwrap_or("Se perdió la salida de audio.")
+                                .to_owned(),
+                        );
+                    }
+                    if playback.is_finished() {
+                        return Ok(0);
+                    }
+                }
+                result = &mut interrupt => {
+                    result.map_err(|error| DomainError::StorageError(error.to_string()))?;
+                    return Ok(130);
+                }
+            }
+        };
+
+        if let Some(message) = failed {
+            eprintln!("{message} Reintentando ({attempt})...");
+            let wait = retry_delay(attempt);
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                result = &mut interrupt => {
+                    result.map_err(|error| DomainError::StorageError(error.to_string()))?;
+                    return Ok(130);
+                }
             }
         }
     }
+}
+
+fn retry_delay(attempt: u32) -> std::time::Duration {
+    let secs = match attempt {
+        0 | 1 => 1,
+        2 => 2,
+        3 => 4,
+        _ => 5,
+    };
+    std::time::Duration::from_secs(secs)
 }
 
 fn dispatch(cli: &Cli) -> Result<i32, DomainError> {

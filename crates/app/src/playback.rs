@@ -65,6 +65,7 @@ pub enum Status {
     Buffering,
     Playing,
     Paused,
+    Retrying,
     Failed,
 }
 
@@ -149,6 +150,13 @@ impl Shuffle {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Retry {
+    index: usize,
+    ticks_left: u8,
+    attempt: u8,
+}
+
 pub struct PlaybackSession<O> {
     queue: PlaybackQueue,
     snapshot: Snapshot,
@@ -156,6 +164,7 @@ pub struct PlaybackSession<O> {
     remembered_volume: u8,
     order: Shuffle,
     autoplay_serial: u64,
+    retry: Option<Retry>,
     start: fn(&QueueEntry) -> Result<O, DomainError>,
 }
 
@@ -168,6 +177,7 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
             remembered_volume: Snapshot::default().volume,
             order: Shuffle::default(),
             autoplay_serial: 0,
+            retry: None,
             start,
         }
     }
@@ -254,8 +264,18 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
         if let Some(output) = &self.output {
             output.pause(paused);
             self.snapshot.status = active_status(output);
-        } else if !paused
-            && self.snapshot.autoplay_request.is_none()
+            return;
+        }
+        if paused {
+            if self.retry.is_some() {
+                self.retry = None;
+                self.snapshot.status = Status::Paused;
+            }
+            return;
+        }
+        if let Some(retry) = self.retry.take() {
+            self.start_current(retry.index, retry.attempt);
+        } else if self.snapshot.autoplay_request.is_none()
             && let Some(index) = self.queue.current().or_else(|| self.queue.next_index())
         {
             self.select(index);
@@ -275,12 +295,17 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
     pub fn tick(&mut self) {
         if let Some(output) = &self.output {
             if output.failed() {
-                self.fail(
-                    output
-                        .failure_message()
-                        .unwrap_or("Se perdió la salida de audio.")
-                        .into(),
-                );
+                let message = output
+                    .failure_message()
+                    .unwrap_or("Se perdió la salida de audio.")
+                    .to_owned();
+                let index = self.snapshot.current;
+                self.output = None;
+                if let Some(index) = index {
+                    self.schedule_retry(index, 0, message);
+                } else {
+                    self.fail(None, message);
+                }
             } else if output.finished() {
                 if self.snapshot.mode == PlaybackMode::Single {
                     self.stop();
@@ -290,6 +315,17 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
             } else {
                 self.snapshot.position = output.position_secs();
                 self.snapshot.status = active_status(output);
+            }
+            return;
+        }
+
+        if let Some(retry) = self.retry.as_mut() {
+            retry.ticks_left = retry.ticks_left.saturating_sub(1);
+            if retry.ticks_left == 0 {
+                let index = retry.index;
+                let attempt = retry.attempt;
+                self.retry = None;
+                self.start_current(index, attempt);
             }
         }
     }
@@ -367,31 +403,71 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
         if !self.queue.select(index) {
             return;
         }
-        self.stop();
+        self.stop_output();
         self.snapshot.current = Some(index);
-        let entry = &self.queue.entries()[index];
-        match (self.start)(entry) {
+        self.snapshot.error = None;
+        self.snapshot.position = 0;
+        self.snapshot.autoplay_request = None;
+        self.retry = None;
+        self.start_current(index, 0);
+    }
+
+    fn start_current(&mut self, index: usize, attempt: u8) {
+        let Some(entry) = self.queue.entries().get(index).cloned() else {
+            self.fail(None, "La pista ya no está en la cola.".into());
+            return;
+        };
+        match (self.start)(&entry) {
             Ok(output) => {
                 output.volume(self.snapshot.volume);
                 self.snapshot.status = active_status(&output);
+                self.snapshot.error = None;
                 self.output = Some(output);
+                self.retry = None;
             }
-            Err(error) => self.fail(error.to_string()),
+            Err(error) => self.schedule_retry(index, attempt, error.to_string()),
         }
+    }
+
+    fn schedule_retry(&mut self, index: usize, attempt: u8, error: String) {
+        self.output = None;
+        self.snapshot.current = Some(index);
+        self.snapshot.position = 0;
+        let next_attempt = attempt.saturating_add(1);
+        let wait = retry_ticks(next_attempt);
+        self.snapshot.status = Status::Retrying;
+        self.snapshot.error = Some(format!(
+            "{error} Reintentando ({next_attempt}) en {} s…",
+            (wait as u64 + 3) / 4
+        ));
+        self.retry = Some(Retry {
+            index,
+            ticks_left: wait,
+            attempt: next_attempt,
+        });
+    }
+
+    fn stop_output(&mut self) {
+        self.output = None;
     }
 
     fn stop(&mut self) {
         self.output = None;
+        self.retry = None;
         self.snapshot.status = Status::Stopped;
         self.snapshot.error = None;
         self.snapshot.position = 0;
         self.snapshot.autoplay_request = None;
     }
 
-    fn fail(&mut self, error: String) {
-        self.stop();
+    fn fail(&mut self, index: Option<usize>, error: String) {
+        self.output = None;
+        self.retry = None;
+        self.snapshot.current = index.or(self.snapshot.current);
         self.snapshot.status = Status::Failed;
         self.snapshot.error = Some(error);
+        self.snapshot.position = 0;
+        self.snapshot.autoplay_request = None;
     }
 }
 
@@ -402,6 +478,15 @@ fn active_status(output: &impl PlaybackOutput) -> Status {
         Status::Buffering
     } else {
         Status::Playing
+    }
+}
+
+fn retry_ticks(attempt: u8) -> u8 {
+    match attempt {
+        0 | 1 => 4,
+        2 => 8,
+        3 => 16,
+        _ => 20,
     }
 }
 
@@ -498,13 +583,47 @@ mod tests {
         player.control(Control::Add(entry("missing")));
         player.control(Control::Add(entry("good")));
         player.control(Control::Toggle);
-        assert_eq!(player.snapshot().status, Status::Failed);
+        assert_eq!(player.snapshot().status, Status::Retrying);
+        assert!(player
+            .snapshot()
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Reintentando"));
         player.control(Control::Next);
         assert_eq!(player.snapshot().status, Status::Playing);
         player.output.as_ref().unwrap().failed.set(true);
         player.tick();
-        assert_eq!(player.snapshot().status, Status::Failed);
+        assert_eq!(player.snapshot().status, Status::Retrying);
         assert_eq!(player.snapshot().queue.len(), 2);
+    }
+
+    #[test]
+    fn retries_playback_until_start_succeeds() {
+        fn flaky(entry: &QueueEntry) -> Result<Simulated, DomainError> {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+            if entry.path == std::path::Path::new("flaky-once") {
+                let n = ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+                if n == 0 {
+                    return Err(DomainError::StorageError("red inestable".into()));
+                }
+            }
+            Ok(Simulated::default())
+        }
+
+        let mut player = PlaybackSession::new(flaky);
+        player.control(Control::Play(entry("flaky-once")));
+        assert_eq!(player.snapshot().status, Status::Retrying);
+
+        for _ in 0..3 {
+            player.tick();
+        }
+        assert_eq!(player.snapshot().status, Status::Retrying);
+
+        player.tick();
+        assert_eq!(player.snapshot().status, Status::Playing);
+        assert!(player.snapshot().error.is_none());
     }
 
     #[test]
