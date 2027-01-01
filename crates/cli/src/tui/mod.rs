@@ -18,7 +18,7 @@ use std::{
 use crossterm::{
     cursor::Show,
     event::{
-        Event, EventStream, KeyCode,
+        DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode, KeyEvent,
         KeyEventKind, KeyModifiers, MediaKeyCode,
     },
     execute,
@@ -63,7 +63,7 @@ impl Screen {
             #[cfg(unix)]
             enhanced_keys: false,
         };
-        execute!(io::stdout(), EnterAlternateScreen)?;
+        execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
         #[cfg(unix)]
         if has_media_key_protocol() {
             use crossterm::event::{KeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
@@ -86,6 +86,7 @@ impl Drop for Screen {
         let _ = disable_raw_mode();
         let _ = execute!(
             io::stdout(),
+            DisableMouseCapture,
             LeaveAlternateScreen,
             Show
         );
@@ -225,6 +226,7 @@ async fn event_loop(
     let mut started_download: Option<ActiveDownload> = None;
     let mut refresh_downloads = tokio::time::interval(Duration::from_millis(500));
     let mut dirty = true;
+    let mut mouse = mouse::Mouse::default();
     let result = loop {
         if !state.search.as_ref().is_some_and(Search::receiving) {
             search_job = None;
@@ -313,7 +315,7 @@ async fn event_loop(
                 .as_ref()
                 .map(|p| (p.done.load(Relaxed), p.total.load(Relaxed)));
             if let Err(error) =
-                terminal.draw(|frame| { views::draw(frame, &state, counts); })
+                terminal.draw(|frame| mouse.hits = views::draw(frame, &state, counts))
             {
                 break Err(ui_error(error));
             }
@@ -367,8 +369,36 @@ async fn event_loop(
             break Ok(());
         };
         let key = match event {
-            Ok(Event::Key(key)) if key.kind != KeyEventKind::Release => key,
+            Ok(Event::Key(key)) if key.kind != KeyEventKind::Release => {
+                mouse.clear_click();
+                key
+            }
+            Ok(Event::Mouse(event)) => match mouse.handle(&mut state, event) {
+                mouse::Response::Key(KeyCode::Char(ch @ ('1' | '2' | '3' | '4'))) => {
+                    open_page(&mut state, tab_page(ch).unwrap(), &mut job, &download_root);
+                    dirty = true;
+                    continue;
+                }
+                mouse::Response::Key(code) => KeyEvent::new(code, KeyModifiers::NONE),
+                mouse::Response::Selected => {
+                    dirty = true;
+                    continue;
+                }
+                mouse::Response::Scroll(delta) => {
+                    if let Some(Overlay::Help(offset)) = &mut state.overlay {
+                        *offset = (usize::from(*offset).saturating_add_signed(delta))
+                            .min(views::HELP_ROWS.len().saturating_sub(1))
+                            as u16;
+                    } else if state.overlay.is_none() {
+                        move_in_view(&mut state, delta);
+                    }
+                    dirty = true;
+                    continue;
+                }
+                mouse::Response::Ignored => continue,
+            },
             Ok(Event::Resize(..)) => {
+                mouse.clear_click();
                 dirty = true;
                 continue;
             }

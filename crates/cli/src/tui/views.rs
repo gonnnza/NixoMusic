@@ -930,4 +930,139 @@ mod tests {
         assert!(!drawn.contains("Cola de esta sesión"));
     }
 
+    #[test]
+    fn downloads_have_a_delete_button_but_no_file_size() {
+        use super::super::mouse::{Mouse, Response};
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        use nixomusic_catalog::downloads::DownloadIndex;
+
+        let dir = tempfile::tempdir().unwrap();
+        let index = DownloadIndex::open(dir.path()).unwrap();
+        let mut item = index
+            .enqueue("demo.mp3", "https://example.org/demo.mp3")
+            .unwrap();
+        item.bytes = 987654;
+        item.total = Some(1234567);
+        let mut state = State {
+            downloads_open: true,
+            downloads: vec![item],
+            ..State::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        let mut mouse = Mouse::default();
+        terminal
+            .draw(|frame| mouse.hits = draw(frame, &state, None))
+            .unwrap();
+        let drawn: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(drawn.contains("demo.mp3") && drawn.contains("Eliminar"));
+        assert!(!drawn.contains("987654") && !drawn.contains("1234567"));
+        assert!(matches!(
+            mouse.handle(
+                &mut state,
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: 3,
+                    row: 20,
+                    modifiers: KeyModifiers::NONE,
+                }
+            ),
+            Response::Key(KeyCode::Delete)
+        ));
+    }
+
+    #[test]
+    fn the_mouse_can_open_search_and_scroll_a_hundred_results() {
+        use nixomusic_io::innertube::InnertubeTrack;
+        use super::super::mouse::{Mouse, Response};
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut mouse = Mouse::default();
+        let mut state = State::default();
+        terminal
+            .draw(|frame| mouse.hits = draw(frame, &state, None))
+            .unwrap();
+        let event = |kind, column, row| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(matches!(
+            mouse.handle(
+                &mut state,
+                event(MouseEventKind::Down(MouseButton::Left), 38, 0)
+            ),
+            Response::Key(KeyCode::Char('3'))
+        ));
+        state.search = Some(Search::Complete {
+            query: "Prueba".into(),
+            result: Ok((0..100)
+                .map(|i| InnertubeTrack {
+                    video_id: i.to_string(),
+                    title: format!("Pista {i}"),
+                    artists: vec!["Único".into()],
+                    album: None,
+                    duration_secs: Some(179),
+                    thumbnail: None,
+                    url: String::new(),
+                })
+                .collect()),
+            selected: 91,
+            loading: false,
+        });
+        terminal
+            .draw(|frame| mouse.hits = draw(frame, &state, None))
+            .unwrap();
+        let selected_row = terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks_exact(80)
+            .enumerate()
+            .find_map(|(index, row)| {
+                let drawn: String = row.iter().map(|cell| cell.symbol()).collect();
+                drawn.contains("›").then_some((index, row))
+            })
+            .unwrap();
+        let palette = state.palette();
+        assert!(
+            selected_row
+                .1
+                .iter()
+                .any(|cell| cell.symbol() == "Ú" && cell.fg == palette.accent)
+        );
+        assert!(
+            selected_row
+                .1
+                .iter()
+                .any(|cell| cell.symbol() == "9" && cell.fg == palette.success)
+        );
+        assert!(matches!(
+            mouse.handle(
+                &mut state,
+                event(MouseEventKind::ScrollDown, 5, selected_row.0 as u16)
+            ),
+            Response::Selected
+        ));
+        assert_eq!(state.search.as_ref().unwrap().index(), 94);
+        terminal
+            .draw(|frame| mouse.hits = draw(frame, &state, None))
+            .unwrap();
+        let click = event(MouseEventKind::Down(MouseButton::Left), 5, 2);
+        assert!(matches!(
+            mouse.handle(&mut state, click),
+            Response::Selected
+        ));
+        assert!(matches!(
+            mouse.handle(&mut state, click),
+            Response::Key(KeyCode::Enter)
+        ));
+    }
 }
