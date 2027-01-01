@@ -90,6 +90,7 @@ pub(super) enum AlbumViewState {
 pub(super) struct InfoPanel {
     pub title: String,
     pub lines: Vec<(String, String)>,
+    pub thumbnail: Option<String>,
     pub lyrics: Option<Result<String, String>>,
     pub lyrics_loading: bool,
     pub lyrics_track: Option<InnertubeTrack>,
@@ -453,6 +454,7 @@ impl InfoPanel {
         Self {
             title: track.title.clone(),
             lines,
+            thumbnail: track.thumbnail.clone(),
             lyrics: None,
             lyrics_loading: false,
             lyrics_track: Some(track.clone()),

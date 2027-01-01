@@ -62,7 +62,7 @@ pub(super) fn draw(
     } else if let Some(Overlay::Help(offset)) = state.overlay {
         draw_help(frame, body, state, offset);
     } else if let Some(info) = &state.info_panel {
-        draw_info_panel(frame, body, state, info);
+        draw_info_panel(frame, body, state, info, &mut hits);
     } else if let Some(album) = &state.album_view {
         draw_album_view(frame, body, state, album, &mut hits);
     } else if let Some(profile) = &state.artist_profile {
@@ -861,6 +861,7 @@ fn draw_info_panel(
     area: Rect,
     state: &State,
     info: &super::state::InfoPanel,
+    hits: &mut HitMap,
 ) {
     let palette = state.palette();
     let block = panel(
@@ -870,11 +871,76 @@ fn draw_info_panel(
     );
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    if inner.height < 6 {
+    if inner.height < 6 || inner.width < 20 {
         return;
     }
 
-    let parts = Layout::vertical([Constraint::Length(6), Constraint::Min(3)]).split(inner);
+    let (left, right) = if inner.width >= 70 {
+        let cols = Layout::horizontal([Constraint::Length(34), Constraint::Min(30)]).split(inner);
+        (Some(cols[0]), cols[1])
+    } else {
+        (None, inner)
+    };
+
+    let mut cover_bottom = 0u16;
+    if let Some(left) = left {
+        let cover_url = info.thumbnail.as_deref();
+        let cached = cover_url.and_then(|u| state.covers.get(u));
+        let cover_side = (left
+            .width
+            .saturating_sub(2)
+            .min(left.height.saturating_sub(6).saturating_mul(2))
+            as usize)
+            .min(COVER_SIDE);
+        let side = cover_side - (cover_side % 2);
+        let png = cached.and_then(Option::as_ref).and_then(|c| c.png.as_ref());
+        let inline = png
+            .filter(|_| state.native_covers)
+            .map(|png| super::graphics::InlineCover {
+                area: Rect::new(
+                    left.x + left.width.saturating_sub(side as u16) / 2,
+                    left.y,
+                    side as u16,
+                    side as u16 / 2,
+                ),
+                png: Arc::clone(png),
+            });
+        let mut lines = Vec::new();
+        match cached {
+            Some(Some(_)) if inline.is_some() => {
+                for _ in 0..(side / 2) {
+                    lines.push(Line::from(""));
+                }
+            }
+            Some(Some(cover)) if side >= 8 => {
+                for y in (0..side).step_by(2) {
+                    let mut spans = Vec::new();
+                    for x in 0..side {
+                        let top = cover_pixel(&cover.cells, side, x, y);
+                        let bottom = cover_pixel(&cover.cells, side, x, y + 1);
+                        spans.push(Span::styled("▀", Style::default().fg(top).bg(bottom)));
+                    }
+                    lines.push(Line::from(spans));
+                }
+            }
+            Some(Some(_)) => lines.push(Line::from(state.tr("Portada", "Cover"))),
+            Some(None) => lines.push(Line::from(state.tr("Sin portada", "No cover"))),
+            None => lines.push(Line::from(if cover_url.is_some() {
+                state.tr("Cargando portada…", "Loading cover…")
+            } else {
+                state.tr("Sin portada", "No cover")
+            })),
+        }
+        let cover_h = lines.len() as u16;
+        frame.render_widget(
+            Paragraph::new(lines),
+            Rect::new(left.x, left.y, left.width, cover_h.min(left.height)),
+        );
+        cover_bottom = cover_h.min(left.height);
+        hits.inline_cover = inline;
+    }
+
+    let parts = Layout::vertical([Constraint::Length(6), Constraint::Min(3)]).split(right);
     let header_area = parts[0];
     let body_area = parts[1];
 
@@ -925,12 +991,6 @@ fn draw_info_panel(
             Style::default().fg(palette.muted),
         )));
     }
-    if let Some((_, url)) = info.lines.iter().find(|(k, _)| k == "URL") {
-        header.push(Line::from(Span::styled(
-            safe_text(url),
-            Style::default().fg(palette.muted),
-        )));
-    }
     header.push(Line::from(""));
     header.push(Line::from(vec![
         Span::styled("♪ ", Style::default().fg(palette.success)),
@@ -939,10 +999,6 @@ fn draw_info_panel(
             Style::default()
                 .fg(palette.text)
                 .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            state.tr("  ·  presioná y para cargar", "  ·  press y to load"),
-            Style::default().fg(palette.muted),
         ),
     ]));
     frame.render_widget(
@@ -995,6 +1051,7 @@ fn draw_info_panel(
             )),
         body_area,
     );
+    let _ = cover_bottom;
 }
 
 fn draw_album_view(

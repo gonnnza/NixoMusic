@@ -300,6 +300,29 @@ async fn event_loop(
                 ));
             }
         }
+        if lyrics_job.is_none() {
+            let need = state.info_panel.as_ref().and_then(|p| {
+                if p.lyrics.is_none() && !p.lyrics_loading {
+                    p.lyrics_track.as_ref().map(|t| t.video_id.clone())
+                } else {
+                    None
+                }
+            });
+            if let Some(video_id) = need {
+                if let Some(panel) = state.info_panel.as_mut() {
+                    panel.lyrics_loading = true;
+                }
+                let vid = video_id.clone();
+                lyrics_job = Some((
+                    video_id,
+                    spawn_blocking(move || {
+                        let res =
+                            nixomusic_io::innertube::Innertube::new().and_then(|c| c.lyrics(&vid));
+                        (vid, res)
+                    }),
+                ));
+            }
+        }
         if let Some(request) = state.playback.autoplay_request
             && handled_autoplay != Some(request)
             && let Some(seed) = state
@@ -538,7 +561,8 @@ async fn event_loop(
                     Some(state::AlbumViewState::Ready { album, .. }) => album.thumbnail.clone(),
                     Some(state::AlbumViewState::Loading(album)) => album.thumbnail.clone(),
                     _ => None,
-                });
+                })
+                .or_else(|| state.info_panel.as_ref().and_then(|p| p.thumbnail.clone()));
             if let Some(url) = wanted.filter(|url| !state.covers.contains_key(url)) {
                 let native = state.native_covers;
                 cover_job = Some(spawn_blocking(move || {
