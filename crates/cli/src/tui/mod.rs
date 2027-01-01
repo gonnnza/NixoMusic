@@ -115,6 +115,7 @@ enum ResultView {
     Library(Vec<TrackSummary>, Option<ScanStats>),
     Details(Option<Box<TrackDetail>>),
     Downloads(Vec<Download>),
+    SongQueued(i64, Vec<Download>),
 }
 
 enum SearchUpdate {
@@ -267,7 +268,21 @@ async fn event_loop(
                         .min(downloads.len().saturating_sub(1));
                     state.downloads = downloads;
                 }
-
+                Ok(ResultView::SongQueued(id, downloads)) => {
+                    state.download_selection =
+                        downloads.iter().position(|item| item.id == id).unwrap_or(0);
+                    state.downloads = downloads;
+                    state.message = "MP3 en cola · 2. Descargas".into();
+                    if started_download.is_none() {
+                        match start_download(download_root.clone(), id) {
+                            Ok(active) => {
+                                state.message = "Descargando MP3… · 2. Descargas".into();
+                                started_download = Some(active);
+                            }
+                            Err(error) => state.message = ui_error(error).to_string(),
+                        }
+                    }
+                }
                 Err(error) => state.message = error.to_string(),
             }
             dirty = true;
@@ -383,6 +398,25 @@ async fn event_loop(
                 }
                 (Overlay::Help(offset), KeyCode::Down | KeyCode::Char('j')) => {
                     *offset = (*offset + 1).min(views::HELP_ROWS.len().saturating_sub(1) as u16);
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if state.download_confirmation.is_some() {
+            match key.code {
+                KeyCode::Esc => state.download_confirmation = None,
+                KeyCode::Enter if job.is_some() => {
+                    state.message = "Esperá a que termine la operación actual.".into();
+                }
+                KeyCode::Enter => {
+                    let track = state.download_confirmation.take().unwrap();
+                    let root = download_root.clone();
+                    job = Some(spawn_blocking(move || {
+                        let index = DownloadIndex::open(&root)?;
+                        let item = crate::downloads::enqueue_song(&index, &track)?;
+                        Ok(ResultView::SongQueued(item.id, index.list()?))
+                    }));
                 }
                 _ => {}
             }
@@ -534,6 +568,13 @@ async fn event_loop(
             match key.code {
                 KeyCode::Esc => {
                     state.search = None;
+                    state.message.clear();
+                }
+                KeyCode::Char('d') => {
+                    state.download_confirmation = state
+                        .online_list()
+                        .and_then(Search::selected_track)
+                        .cloned();
                     state.message.clear();
                 }
                 _ => {}

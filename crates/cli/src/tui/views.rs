@@ -93,6 +93,16 @@ pub(super) fn draw(
     }
     if matches!(state.overlay, Some(Overlay::Help(_))) {
         // La ayuda ocupa su propio panel.
+    } else if let Some(track) = &state.download_confirmation {
+        let prompt = if state.message.is_empty() {
+            format!("Descargar MP3: {}", safe_text(&track.title))
+        } else {
+            safe_text(&state.message)
+        };
+        frame.render_widget(
+            Paragraph::new(prompt).style(Style::default().fg(palette.warning)),
+            status,
+        );
     } else if let Some(draft) = &state.download_draft {
         let prompt = match draft {
             DownloadDraft::Url(url) => format!("URL autorizada: {}", safe_text(url)),
@@ -128,6 +138,8 @@ pub(super) fn draw(
     }
     let hint = if matches!(state.overlay, Some(Overlay::Help(_))) {
         "↑/↓ desplazar · Esc volver"
+    } else if state.download_confirmation.is_some() {
+        "Solo si tenés permiso · Enter confirmar · Esc cancelar"
     } else if state.download_draft.is_some() {
         "Enter aceptar · Esc cancelar"
     } else if let Some(search) = state.online_list() {
@@ -137,7 +149,7 @@ pub(super) fn draw(
             Search::Complete {
                 result: Ok(tracks), ..
             } if !tracks.is_empty() => {
-                "Rueda/↑↓ mover · Enter reproducir"
+                "Rueda/↑↓ mover · Enter reproducir · d descargar"
             }
             Search::Complete { .. } => "3 buscar de nuevo · Esc volver",
         }
@@ -256,8 +268,8 @@ pub(super) const HELP_ROWS: &[(&str, &str)] = &[
         "Cambiar panel · Filtrar biblioteca · Escanear",
     ),
     (
-        "Enter / p · a",
-        "Reproducir o abrir · Añadir a cola",
+        "Enter / p · a · d",
+        "Reproducir o abrir · Añadir a cola · Descargar canción",
     ),
     ("+/- · Esc · q", "Volumen · Volver · Salir"),
 ];
@@ -317,7 +329,10 @@ fn draw_actions(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut Hit
     let back = [("Volver", KeyCode::Esc)];
     let (contextual, modal): (&[(&str, KeyCode)], bool) = if state.overlay.is_some() {
         (&back, true)
-    } else if state.download_draft.is_some() || state.draft.is_some() {
+    } else if state.download_confirmation.is_some()
+        || state.download_draft.is_some()
+        || state.draft.is_some()
+    {
         (&confirm, true)
     } else if let Some(search) = state.online_list() {
         match search {
@@ -332,6 +347,7 @@ fn draw_actions(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut Hit
                 &[
                     ("Reproducir", KeyCode::Enter),
                     ("Añadir", KeyCode::Char('a')),
+                    ("Descargar", KeyCode::Char('d')),
                 ],
                 false,
             ),
