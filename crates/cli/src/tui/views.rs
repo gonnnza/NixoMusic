@@ -1,15 +1,16 @@
 use crossterm::event::KeyCode;
 use nixomusic_app::playback::{Snapshot, Status};
+use nixomusic_io::innertube::{COVER_SIDE, Cover, InnertubeTrack};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, BorderType, Gauge, List, ListItem, ListState, Paragraph, Wrap},
 };
 
 use super::{
-    mouse::{HitMap, ListId},
+    mouse::{CoverAxis, HitMap, ListId},
     state::{Browse, DownloadDraft, Overlay, Search, State, detail_fields},
     theme::{Palette, Theme},
 };
@@ -173,7 +174,7 @@ pub(super) fn draw(
             Search::Complete {
                 result: Ok(tracks), ..
             } if !tracks.is_empty() => {
-                "Rueda/↑↓ mover · Enter reproducir · d descargar"
+                "↑/↓ mover · Enter reproducir · d descargar · rueda sobre la portada para ajustar"
             }
             Search::Complete { .. } => "3 buscar de nuevo · Esc volver",
         }
@@ -225,6 +226,34 @@ fn draw_search(
         } => {
             match result {
                 Ok(tracks) if !tracks.is_empty() => {
+                    let even = |value: u16| value.min(COVER_SIDE as u16) & !1;
+                    let beside = even(
+                        area.width
+                            .saturating_sub(40)
+                            .min(area.height.saturating_sub(3).saturating_mul(2)),
+                    );
+                    let below = even(
+                        area.width
+                            .saturating_sub(4)
+                            .min(area.height.saturating_sub(9).saturating_mul(2)),
+                    );
+                    let (results, preview) = if beside >= 24 {
+                        let side = state.cover_size.side(beside);
+                        let [results, preview] =
+                            Layout::horizontal([Constraint::Min(36), Constraint::Length(side + 4)])
+                                .areas(area);
+                        (results, Some((preview, side, beside, CoverAxis::Width)))
+                    } else if below >= 20 {
+                        let side = state.cover_size.side(below);
+                        let [results, preview] = Layout::vertical([
+                            Constraint::Min(6),
+                            Constraint::Length(side / 2 + 3),
+                        ])
+                        .areas(area);
+                        (results, Some((preview, side, below, CoverAxis::Height)))
+                    } else {
+                        (area, None)
+                    };
                     let block = panel(
                         palette,
                         format!(
@@ -240,16 +269,47 @@ fn draw_search(
                         track_row(palette, &track.title, &track.artists, track.duration_secs)
                     });
                     let mut list_state = ListState::default().with_selected(Some(*selected));
-                    let inner = block.inner(area);
+                    let inner = block.inner(results);
                     frame.render_stateful_widget(
                         List::new(rows)
                             .block(block)
                             .highlight_symbol("› ")
                             .highlight_style(track_selection(palette)),
-                        area,
+                        results,
                         &mut list_state,
                     );
                     hits.list(inner, ListId::Search, list_state.offset(), tracks.len());
+                    if let Some((preview, side, max, axis)) = preview
+                        && let Some(track) = tracks.get(*selected)
+                    {
+                        let cover = track
+                            .thumbnail
+                            .as_ref()
+                            .and_then(|url| state.covers.get(url));
+                        draw_cover(
+                            frame,
+                            preview,
+                            palette,
+                            track,
+                            cover,
+                            usize::from(side),
+                            " Portada · rueda ".into(),
+                        );
+                        let (grip, symbol) = match axis {
+                            CoverAxis::Width => (
+                                Rect::new(preview.x, preview.y + preview.height / 2, 1, 1),
+                                "↔",
+                            ),
+                            CoverAxis::Height => {
+                                (Rect::new(preview.right() - 3, preview.y, 1, 1), "↕")
+                            }
+                        };
+                        frame.render_widget(
+                            Paragraph::new(symbol).style(Style::default().fg(palette.accent)),
+                            grip,
+                        );
+                        hits.cover(preview, side, max, axis);
+                    }
                 }
                 _ => {
                     let message = match result {
@@ -276,6 +336,55 @@ fn draw_search(
             .block(block),
         area,
     );
+}
+
+fn draw_cover(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    palette: Palette,
+    track: &InnertubeTrack,
+    cached: Option<&Option<Cover>>,
+    side: usize,
+    title: String,
+) {
+    let block = panel(palette, title, false);
+    let mut lines = match cached {
+        Some(Some(cover)) => (0..side)
+            .step_by(2)
+            .map(|y| {
+                Line::from(
+                    (0..side)
+                        .map(|x| {
+                            let top = cover_pixel(cover, side, x, y);
+                            let bottom = cover_pixel(cover, side, x, y + 1);
+                            Span::styled("▀", Style::default().fg(top).bg(bottom))
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>(),
+        None if track.thumbnail.is_some() => vec![Line::from("Cargando portada…")],
+        _ => vec![Line::from("Sin portada disponible")],
+    };
+    if let Some(album) = &track.album {
+        lines.push(Line::from(safe_text(album)));
+    }
+    frame.render_widget(Paragraph::new(lines).centered().block(block), area);
+}
+
+fn cover_pixel(cover: &Cover, side: usize, x: usize, y: usize) -> Color {
+    let [mut r, mut g, mut b] = [0u32; 3];
+    let mut count = 0;
+    for sy in y * COVER_SIDE / side..(y + 1) * COVER_SIDE / side {
+        for sx in x * COVER_SIDE / side..(x + 1) * COVER_SIDE / side {
+            let [red, green, blue] = cover[sy * COVER_SIDE + sx];
+            r += u32::from(red);
+            g += u32::from(green);
+            b += u32::from(blue);
+            count += 1;
+        }
+    }
+    Color::Rgb((r / count) as u8, (g / count) as u8, (b / count) as u8)
 }
 
 fn draw_themes(frame: &mut Frame<'_>, area: Rect, saved: Theme, index: usize, hits: &mut HitMap) {
@@ -339,6 +448,10 @@ pub(super) const HELP_ROWS: &[(&str, &str)] = &[
         "Reproducir o abrir · Añadir a cola · Descargar canción",
     ),
     ("Supr en Descargas", "Eliminar la descarga seleccionada"),
+    (
+        "Ratón sobre la portada",
+        "Clic: expandir/reducir · Rueda o arrastrar borde: ajustar",
+    ),
     ("+/- · Esc · q", "Volumen · Volver · Salir"),
 ];
 
@@ -946,7 +1059,6 @@ mod tests {
 
     #[test]
     fn recommendation_buttons_use_plain_text_labels() {
-        use nixomusic_io::innertube::InnertubeTrack;
         let mut state = State::default();
         state.update_recommendations(Ok(vec![InnertubeTrack {
             video_id: "wU26xVT_vBU".into(),
@@ -1110,8 +1222,134 @@ mod tests {
     }
 
     #[test]
+    fn cover_preview_is_resized_in_place_with_mouse_clicks_wheel_and_drag() {
+        use super::super::mouse::{Mouse, Response};
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let url = "https://i.ytimg.com/vi/wU26xVT_vBU/default.jpg".to_owned();
+        let mut terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
+        let mut state = State {
+            search: Some(Search::Complete {
+                query: "Daft Punk".into(),
+                result: Ok(vec![InnertubeTrack {
+                    video_id: "wU26xVT_vBU".into(),
+                    title: "One More Time".into(),
+                    artists: vec![],
+                    album: None,
+                    duration_secs: None,
+                    thumbnail: Some(url.clone()),
+                    url: "https://music.youtube.com/watch?v=wU26xVT_vBU".into(),
+                }]),
+                selected: 0,
+                loading: false,
+            }),
+            covers: [(url, Some(vec![[1, 2, 3]; COVER_SIDE * COVER_SIDE]))].into(),
+            ..State::default()
+        };
+        let mut mouse = Mouse::default();
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 88,
+            row: 4,
+            modifiers: KeyModifiers::NONE,
+        };
+        let ink = |terminal: &Terminal<TestBackend>| {
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .filter(|cell| cell.symbol() == "▀" && cell.fg == Color::Rgb(1, 2, 3))
+                .count()
+        };
+        terminal
+            .draw(|frame| mouse.hits = draw(frame, &state, None))
+            .unwrap();
+        let preview = ink(&terminal);
+        assert!(preview > 0);
+        assert!(matches!(
+            mouse.handle(&mut state, click),
+            Response::Selected
+        ));
+        terminal
+            .draw(|frame| mouse.hits = draw(frame, &state, None))
+            .unwrap();
+        let enlarged = ink(&terminal);
+        assert!(enlarged > preview);
+        let drawn: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(drawn.contains("One More Time") && drawn.contains("3. Buscar"));
+        assert!(matches!(
+            mouse.handle(&mut state, click),
+            Response::Selected
+        ));
+        terminal
+            .draw(|frame| mouse.hits = draw(frame, &state, None))
+            .unwrap();
+        assert_eq!(ink(&terminal), preview);
+
+        let buffer = terminal.backend().buffer();
+        let grip = buffer
+            .content()
+            .iter()
+            .position(|cell| cell.symbol() == "↔")
+            .unwrap() as u16;
+        let drag_start = MouseEvent {
+            column: grip % 90,
+            row: grip / 90,
+            ..click
+        };
+        assert!(matches!(
+            mouse.handle(&mut state, drag_start),
+            Response::Selected
+        ));
+        assert!(matches!(
+            mouse.handle(
+                &mut state,
+                MouseEvent {
+                    kind: MouseEventKind::Drag(MouseButton::Left),
+                    column: drag_start.column - 8,
+                    ..drag_start
+                }
+            ),
+            Response::Selected
+        ));
+        mouse.handle(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
+                ..drag_start
+            },
+        );
+        terminal
+            .draw(|frame| mouse.hits = draw(frame, &state, None))
+            .unwrap();
+        let dragged = ink(&terminal);
+        assert!(dragged > preview && dragged < enlarged);
+        assert!(matches!(
+            mouse.handle(
+                &mut state,
+                MouseEvent {
+                    kind: MouseEventKind::ScrollDown,
+                    ..click
+                }
+            ),
+            Response::Selected
+        ));
+        terminal
+            .draw(|frame| mouse.hits = draw(frame, &state, None))
+            .unwrap();
+        assert!(ink(&terminal) < dragged);
+        assert!(state.overlay.is_none());
+    }
+
+    #[test]
     fn the_mouse_can_open_search_and_scroll_a_hundred_results() {
-        use nixomusic_io::innertube::InnertubeTrack;
         use super::super::mouse::{Mouse, Response};
         use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 

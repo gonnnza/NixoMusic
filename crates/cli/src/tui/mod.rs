@@ -41,7 +41,7 @@ use nixomusic_catalog::{
 use nixomusic_core::{DomainError, queue::QueueEntry};
 use nixomusic_io::{
     Config, LocalFileMetadataProvider,
-    innertube::{Innertube, InnertubeTrack},
+    innertube::{Cover, Innertube, InnertubeTrack, load_cover},
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 use tokio::task::{JoinHandle, spawn_blocking};
@@ -225,6 +225,7 @@ async fn event_loop(
     }));
     let mut search_job: Option<tokio::sync::mpsc::UnboundedReceiver<SearchUpdate>> = None;
     let mut recommendations_job = None::<JoinHandle<Result<Vec<InnertubeTrack>, DomainError>>>;
+    let mut cover_job: Option<JoinHandle<(String, Option<Cover>)>> = None;
     let mut progress: Option<Arc<ScanProgress>> = None;
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(60));
@@ -308,6 +309,19 @@ async fn event_loop(
             }
             dirty = true;
         }
+        if cover_job.is_none()
+            && let Some(url) = state
+                .online_list()
+                .and_then(Search::selected_track)
+                .and_then(|track| track.thumbnail.as_ref())
+            && !state.covers.contains_key(url)
+        {
+            let url = url.clone();
+            cover_job = Some(spawn_blocking(move || {
+                let cover = load_cover(&url);
+                (url, cover)
+            }));
+        }
         if let Some(active) = &mut started_download {
             match active.receiver.try_recv() {
                 Ok(result) => {
@@ -361,6 +375,19 @@ async fn event_loop(
                 recommendations_job = None;
                 if state.recommendations.is_some() && !state.refresh_recommendations {
                     state.update_recommendations(completed.map_err(ui_error).and_then(|result| result));
+                    dirty = true;
+                }
+                continue;
+            }
+            completed = async { cover_job.as_mut().unwrap().await }, if cover_job.is_some() => {
+                cover_job = None;
+                if let Ok((url, cover)) = completed {
+                    if state.covers.len() >= 64
+                        && let Some(old) = state.covers.keys().next().cloned()
+                    {
+                        state.covers.remove(&old);
+                    }
+                    state.covers.insert(url, cover);
                     dirty = true;
                 }
                 continue;

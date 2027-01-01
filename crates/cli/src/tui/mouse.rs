@@ -87,11 +87,35 @@ struct ListRegion {
     len: usize,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CoverAxis {
+    Width,
+    Height,
+}
+
+#[derive(Clone, Copy)]
+struct CoverRegion {
+    area: Rect,
+    side: u16,
+    max: u16,
+    axis: CoverAxis,
+}
+
+impl CoverRegion {
+    fn pointer(self, event: MouseEvent) -> (u16, u16) {
+        match self.axis {
+            CoverAxis::Width => (event.column, self.area.x),
+            CoverAxis::Height => (event.row, self.area.y),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct HitMap {
     body: Rect,
     buttons: Vec<(Rect, KeyCode)>,
     lists: Vec<ListRegion>,
+    cover: Option<CoverRegion>,
 }
 
 impl HitMap {
@@ -104,6 +128,15 @@ impl HitMap {
 
     pub fn button(&mut self, area: Rect, key: KeyCode) {
         self.buttons.push((area, key));
+    }
+
+    pub fn cover(&mut self, area: Rect, side: u16, max: u16, axis: CoverAxis) {
+        self.cover = Some(CoverRegion {
+            area,
+            side,
+            max,
+            axis,
+        });
     }
 
     pub fn list(&mut self, area: Rect, id: ListId, offset: usize, len: usize) {
@@ -127,6 +160,7 @@ fn contains(area: Rect, event: &MouseEvent) -> bool {
 pub(super) struct Mouse {
     pub hits: HitMap,
     last_click: Option<(ListId, usize, Instant)>,
+    cover_drag: Option<(CoverRegion, u16)>,
 }
 
 pub(super) enum Response {
@@ -139,6 +173,7 @@ pub(super) enum Response {
 impl Mouse {
     pub fn clear_click(&mut self) {
         self.last_click = None;
+        self.cover_drag = None;
     }
 
     pub fn handle(&mut self, state: &mut State, event: MouseEvent) -> Response {
@@ -152,6 +187,52 @@ impl Mouse {
                 || state.download_confirmation.is_some()
                 || state.delete_confirmation.is_some()
                 || state.draft.is_some());
+        if let Some((cover, start)) = self.cover_drag {
+            if modal
+                || self.hits.cover.is_none()
+                || event.kind == MouseEventKind::Up(MouseButton::Left)
+            {
+                self.cover_drag = None;
+            } else if event.kind == MouseEventKind::Drag(MouseButton::Left) {
+                let (pointer, _) = cover.pointer(event);
+                let step = if matches!(cover.axis, CoverAxis::Height) {
+                    2
+                } else {
+                    1
+                };
+                let delta = (i32::from(start) - i32::from(pointer)) * step;
+                let side = (i32::from(cover.side) + delta).clamp(16, i32::from(cover.max));
+                state.cover_size.set_side(side as u16, cover.max);
+                return Response::Selected;
+            }
+        }
+        if !modal && let Some(cover) = self.hits.cover.filter(|cover| contains(cover.area, &event))
+        {
+            match event.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    self.clear_click();
+                    let (pointer, edge) = cover.pointer(event);
+                    if pointer == edge {
+                        self.cover_drag = Some((cover, pointer));
+                    } else {
+                        state.cover_size.toggle(cover.side == cover.max);
+                    }
+                    return Response::Selected;
+                }
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                    self.clear_click();
+                    let delta = if event.kind == MouseEventKind::ScrollUp {
+                        4
+                    } else {
+                        -4
+                    };
+                    let side = cover.side.saturating_add_signed(delta).max(16);
+                    state.cover_size.set_side(side, cover.max);
+                    return Response::Selected;
+                }
+                _ => {}
+            }
+        }
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 if let Some(key) = self

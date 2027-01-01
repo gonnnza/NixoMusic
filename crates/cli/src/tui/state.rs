@@ -1,11 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::theme::{Palette, Theme};
 use nixomusic_app::playback::Snapshot;
 use nixomusic_catalog::{TrackDetail, TrackSummary, downloads::Download};
 use nixomusic_core::normalize_text;
 use nixomusic_core::{DomainError, queue::QueueEntry};
-use nixomusic_io::innertube::InnertubeTrack;
+use nixomusic_io::innertube::{Cover, InnertubeTrack};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Browse {
@@ -29,6 +29,28 @@ pub(super) enum Page {
 pub(super) enum Overlay {
     Themes(usize),
     Help(u16),
+}
+
+pub(super) struct CoverSize(u16);
+
+impl Default for CoverSize {
+    fn default() -> Self {
+        Self(60)
+    }
+}
+
+impl CoverSize {
+    pub fn side(&self, max: u16) -> u16 {
+        (max * self.0 / 100).clamp(16.min(max), max) & !1
+    }
+
+    pub fn set_side(&mut self, side: u16, max: u16) {
+        self.0 = (side.min(max) * 100).div_ceil(max);
+    }
+
+    pub fn toggle(&mut self, at_max: bool) {
+        *self = if at_max { Self::default() } else { Self(100) };
+    }
 }
 
 pub(super) enum DownloadDraft {
@@ -160,6 +182,8 @@ pub(super) struct State {
     pub search: Option<Search>,
     pub recommendations: Option<Search>,
     pub refresh_recommendations: bool,
+    pub covers: HashMap<String, Option<Cover>>,
+    pub cover_size: CoverSize,
     pub download_confirmation: Option<InnertubeTrack>,
     pub delete_confirmation: Option<(i64, String)>,
     pub details: Option<TrackDetail>,
