@@ -4,6 +4,8 @@ use super::theme::{Palette, Theme};
 use nixomusic_app::playback::Snapshot;
 use nixomusic_catalog::{TrackDetail, TrackSummary, downloads::Download};
 use nixomusic_core::normalize_text;
+use nixomusic_core::{DomainError, queue::QueueEntry};
+use nixomusic_io::innertube::InnertubeTrack;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Browse {
@@ -15,6 +17,7 @@ pub(super) enum Browse {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Page {
+    Search,
     Library(Browse),
     Queue,
     Downloads,
@@ -29,6 +32,91 @@ pub(super) enum Overlay {
 pub(super) enum DownloadDraft {
     Url(String),
     Name { url: String, name: String },
+}
+
+pub(super) enum Search {
+    Editing(String),
+    Pending(String),
+    Complete {
+        query: String,
+        result: Result<Vec<InnertubeTrack>, DomainError>,
+        selected: usize,
+        loading: bool,
+    },
+}
+
+impl Search {
+    pub fn index(&self) -> usize {
+        match self {
+            Self::Complete { selected, .. } => *selected,
+            _ => 0,
+        }
+    }
+
+    pub fn result_count(&self) -> usize {
+        match self {
+            Self::Complete {
+                result: Ok(tracks), ..
+            } => tracks.len(),
+            _ => 0,
+        }
+    }
+
+    pub fn receiving(&self) -> bool {
+        matches!(
+            self,
+            Self::Pending(_) | Self::Complete { loading: true, .. }
+        )
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        if let Self::Complete {
+            result: Ok(tracks),
+            selected,
+            ..
+        } = self
+        {
+            *selected = selected
+                .saturating_add_signed(delta)
+                .min(tracks.len().saturating_sub(1));
+        }
+    }
+
+    pub fn select(&mut self, index: usize) {
+        if let Self::Complete {
+            result: Ok(tracks),
+            selected,
+            ..
+        } = self
+            && index < tracks.len()
+        {
+            *selected = index;
+        }
+    }
+
+    pub fn selected_track(&self) -> Option<&InnertubeTrack> {
+        let Self::Complete {
+            result: Ok(tracks),
+            selected,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        tracks.get(*selected)
+    }
+
+    pub fn selected_entry(&self) -> Option<QueueEntry> {
+        let track = self.selected_track()?;
+        Some(QueueEntry {
+            title: track.title.clone(),
+            path: track.url.clone().into(),
+            duration_secs: track
+                .duration_secs
+                .map_or(0, |secs| u32::try_from(secs).unwrap_or(u32::MAX)),
+            is_streaming: true,
+        })
+    }
 }
 
 impl DownloadDraft {
@@ -66,6 +154,7 @@ pub(super) struct State {
     pub selected: Option<usize>,
     pub filter: String,
     pub draft: Option<String>,
+    pub search: Option<Search>,
     pub details: Option<TrackDetail>,
     pub details_offset: u16,
     pub message: String,
@@ -94,6 +183,11 @@ impl State {
         self.details = None;
         self.draft = None;
         self.download_draft = None;
+        if page == Page::Search {
+            self.edit_search();
+            return;
+        }
+        self.search = None;
         match page {
             Page::Library(mode) => {
                 self.set_browse(mode);
@@ -104,6 +198,26 @@ impl State {
                 self.settings_open = matches!(page, Page::Settings);
             }
         }
+    }
+
+    pub fn online_list(&self) -> Option<&Search> {
+        self.search.as_ref()
+    }
+
+    pub fn online_list_mut(&mut self) -> Option<&mut Search> {
+        self.search.as_mut()
+    }
+
+    pub fn edit_search(&mut self) {
+        self.overlay = None;
+        let query = match self.search.take() {
+            None => String::new(),
+            Some(
+                Search::Editing(query) | Search::Pending(query) | Search::Complete { query, .. },
+            ) => query,
+        };
+        self.search = Some(Search::Editing(query));
+        self.message.clear();
     }
 
     pub fn selected_track(&self) -> Option<&TrackSummary> {

@@ -10,7 +10,7 @@ use ratatui::{
 
 use super::{
     mouse::{HitMap, ListId},
-    state::{Browse, DownloadDraft, Overlay, State, detail_fields},
+    state::{Browse, DownloadDraft, Overlay, Search, State, detail_fields},
     theme::Palette,
 };
 
@@ -49,6 +49,8 @@ pub(super) fn draw(
     draw_actions(frame, actions, state, &mut hits);
     if let Some(Overlay::Help(offset)) = state.overlay {
         draw_help(frame, body, palette, offset);
+    } else if let Some(search) = state.online_list() {
+        draw_search(frame, body, state, search, &mut hits);
     } else if state.settings_open {
         let lines = state
             .settings
@@ -101,7 +103,8 @@ pub(super) fn draw(
         frame.render_widget(Paragraph::new(prompt), status);
     } else if let Some(filter) = &state.draft {
         frame.render_widget(Paragraph::new(format!("/{}", safe_text(filter))), status);
-    } else if let Some((done, total)) = progress
+    } else if state.search.is_none()
+        && let Some((done, total)) = progress
     {
         let fraction = if total == 0 {
             0.0
@@ -127,16 +130,27 @@ pub(super) fn draw(
         "↑/↓ desplazar · Esc volver"
     } else if state.download_draft.is_some() {
         "Enter aceptar · Esc cancelar"
+    } else if let Some(search) = state.online_list() {
+        match search {
+            Search::Editing(_) => "Enter buscar · Esc volver",
+            Search::Pending(_) => "Esc volver",
+            Search::Complete {
+                result: Ok(tracks), ..
+            } if !tracks.is_empty() => {
+                "Rueda/↑↓ mover · Enter reproducir"
+            }
+            Search::Complete { .. } => "3 buscar de nuevo · Esc volver",
+        }
     } else if state.settings_open {
-        "Esc volver · Editá config.toml para cambiar ajustes"
+        "3 buscar · Esc volver · Editá config.toml para cambiar ajustes"
     } else if state.draft.is_some() {
         "Enter aplicar · Esc cancelar"
     } else if state.details.is_some() {
-        "↑/↓ mover · a añadir · p reproducir · Esc volver"
+        "3 buscar · ↑/↓ mover · a añadir · p reproducir · Esc volver"
     } else if state.downloads_open {
         "Enter reproducir · r reanudar · x pausar descarga"
     } else if state.queue_open {
-        "j/k mover · Enter reproducir · d quitar · Espacio pausa · F12 detener"
+        "3 buscar · j/k mover · Enter reproducir · d quitar · Espacio pausa · F12 detener"
     } else {
         "Rueda/↑↓ navegar · / filtrar · ? ayuda"
     };
@@ -149,10 +163,83 @@ pub(super) fn draw(
     hits
 }
 
+fn draw_search(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &State,
+    search: &Search,
+    hits: &mut HitMap,
+) {
+    let palette = state.palette();
+    let block = panel(palette, " Buscar ".into(), true);
+    let lines = match search {
+        Search::Editing(query) => vec![
+            Line::from("Escribí un artista o una canción:"),
+            Line::from(format!("> {}▏", safe_text(query))),
+        ],
+        Search::Pending(query) => vec![Line::from(format!("Buscando «{}»…", safe_text(query)))],
+        Search::Complete {
+            query,
+            result,
+            selected,
+            loading,
+        } => {
+            match result {
+                Ok(tracks) if !tracks.is_empty() => {
+                    let block = panel(
+                        palette,
+                        format!(
+                            " {}/{}{} · {} ",
+                            selected + 1,
+                            tracks.len(),
+                            if *loading { " · cargando…" } else { "" },
+                            safe_text(query)
+                        ),
+                        true,
+                    );
+                    let rows = tracks.iter().map(|track| {
+                        track_row(palette, &track.title, &track.artists, track.duration_secs)
+                    });
+                    let mut list_state = ListState::default().with_selected(Some(*selected));
+                    let inner = block.inner(area);
+                    frame.render_stateful_widget(
+                        List::new(rows)
+                            .block(block)
+                            .highlight_symbol("› ")
+                            .highlight_style(track_selection(palette)),
+                        area,
+                        &mut list_state,
+                    );
+                    hits.list(inner, ListId::Search, list_state.offset(), tracks.len());
+                }
+                _ => {
+                    let message = match result {
+                        Ok(_) => "No se encontraron canciones.".into(),
+                        Err(error) => safe_text(&error.to_string()),
+                    };
+                    frame.render_widget(
+                        Paragraph::new(message)
+                            .wrap(Wrap { trim: true })
+                            .block(panel(palette, format!(" {} ", safe_text(query)), true)),
+                        area,
+                    );
+                }
+            }
+            return;
+        }
+    };
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(block),
+        area,
+    );
+}
+
 pub(super) const HELP_ROWS: &[(&str, &str)] = &[
     (
-        "1 · 2 · 4",
-        "Biblioteca · Descargas · Ajustes",
+        "1 · 2 · 3 · 4",
+        "Biblioteca · Descargas · Buscar · Ajustes",
     ),
     ("F2 · F3 · F4", "Artistas · Álbumes · Cola"),
     ("F7 / F9 / Espacio", "Pausar o reanudar"),
@@ -198,7 +285,9 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, palette: Palette, offset: u16) {
 }
 
 fn draw_header(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut HitMap) {
-    let active = if state.downloads_open {
+    let active = if state.search.is_some() {
+        '3'
+    } else if state.downloads_open {
         '2'
     } else if state.settings_open {
         '4'
@@ -215,6 +304,7 @@ fn draw_header(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut HitM
         [
             ('1', "1. Biblioteca"),
             ('2', "2. Descargas"),
+            ('3', "3. Buscar"),
             ('4', "4. Ajustes"),
         ]
         .map(|(key, label)| (label, KeyCode::Char(key), active == key)),
@@ -229,6 +319,24 @@ fn draw_actions(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut Hit
         (&back, true)
     } else if state.download_draft.is_some() || state.draft.is_some() {
         (&confirm, true)
+    } else if let Some(search) = state.online_list() {
+        match search {
+            Search::Editing(_) => (
+                &[("Buscar", KeyCode::Enter), ("Cancelar", KeyCode::Esc)],
+                true,
+            ),
+            Search::Pending(_) => (&back, false),
+            Search::Complete {
+                result: Ok(tracks), ..
+            } if !tracks.is_empty() => (
+                &[
+                    ("Reproducir", KeyCode::Enter),
+                    ("Añadir", KeyCode::Char('a')),
+                ],
+                false,
+            ),
+            Search::Complete { .. } => (&[("Otra búsqueda", KeyCode::Char('3'))], false),
+        }
     } else if state.downloads_open {
         (
             &[
@@ -341,7 +449,7 @@ fn draw_downloads(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut H
     let block = panel(palette, " Descargas offline ".into(), true);
     if state.downloads.is_empty() {
         frame.render_widget(
-            Paragraph::new("Sin descargas. Con a podés añadir una URL directa.")
+            Paragraph::new("Sin descargas. Con 3 buscá una canción y usá d para descargarla. Con a podés añadir una URL directa.")
                 .wrap(Wrap { trim: true })
                 .block(block),
             area,
@@ -759,12 +867,40 @@ mod tests {
                     "Biblioteca",
                     "2.",
                     "Descargas",
+                    "3.",
+                    "Buscar",
                     "4.",
                     "Ajustes",
                 ]
             );
             assert_eq!(drawn.contains("Vista previa"), preview);
         }
+    }
+
+    #[test]
+    fn search_is_visible_over_another_tab_on_a_small_terminal() {
+        let mut terminal = Terminal::new(TestBackend::new(42, 16)).unwrap();
+        let state = State {
+            queue_open: true,
+            search: Some(Search::Editing("Daft Punk".into())),
+            ..State::default()
+        };
+        terminal
+            .draw(|frame| {
+                draw(frame, &state, None);
+            })
+            .unwrap();
+        let drawn: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(drawn.contains("Buscar"));
+        assert!(!drawn.contains("YouTube Music"));
+        assert!(drawn.contains("Daft Punk"));
+        assert!(!drawn.contains("Cola de esta sesión"));
     }
 
 }

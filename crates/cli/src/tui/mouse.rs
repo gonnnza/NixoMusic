@@ -6,6 +6,7 @@ use ratatui::layout::Rect;
 pub(super) enum ListId {
     Tracks,
     Groups,
+    Search,
     Queue,
     Downloads,
 }

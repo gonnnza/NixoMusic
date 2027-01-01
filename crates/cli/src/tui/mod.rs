@@ -40,11 +40,12 @@ use nixomusic_catalog::{
 use nixomusic_core::{DomainError, queue::QueueEntry};
 use nixomusic_io::{
     Config, LocalFileMetadataProvider,
+    innertube::{Innertube, InnertubeTrack},
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 use tokio::task::{JoinHandle, spawn_blocking};
 
-use state::{Browse, DownloadDraft, Overlay, Page, State};
+use state::{Browse, DownloadDraft, Overlay, Page, Search, State};
 
 pub(crate) fn should_launch(stdin: bool, stdout: bool, no_color: Option<&OsStr>) -> bool {
     stdin && stdout && no_color != Some(OsStr::new("1"))
@@ -115,6 +116,13 @@ enum ResultView {
     Details(Option<Box<TrackDetail>>),
     Downloads(Vec<Download>),
 }
+
+enum SearchUpdate {
+    Page(Vec<InnertubeTrack>),
+    Done(Result<(), DomainError>),
+}
+
+const SEARCH_LIMIT: u8 = 100;
 
 type Job = JoinHandle<Result<ResultView, DomainError>>;
 
@@ -207,6 +215,7 @@ async fn event_loop(
     let mut job: Option<Job> = Some(spawn_blocking(move || {
         Ok(ResultView::Library(load(&initial_db)?, None))
     }));
+    let mut search_job: Option<tokio::sync::mpsc::UnboundedReceiver<SearchUpdate>> = None;
     let mut progress: Option<Arc<ScanProgress>> = None;
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(60));
@@ -216,6 +225,9 @@ async fn event_loop(
     let mut refresh_downloads = tokio::time::interval(Duration::from_millis(500));
     let mut dirty = true;
     let result = loop {
+        if !state.search.as_ref().is_some_and(Search::receiving) {
+            search_job = None;
+        }
         if job.as_ref().is_some_and(JoinHandle::is_finished) {
             let completed = job.take().unwrap().await;
             progress = None;
@@ -236,6 +248,7 @@ async fn event_loop(
                     if !state.queue_open
                         && !state.downloads_open
                         && !state.settings_open
+                        && state.search.is_none()
                         && state
                             .selected_track()
                             .is_some_and(|track| track.id == detail.summary.id) =>
@@ -290,6 +303,21 @@ async fn event_loop(
         }
         let event = tokio::select! {
             event = events.next() => event,
+            update = async { search_job.as_mut().unwrap().recv().await }, if search_job.is_some() => {
+                match update {
+                    Some(SearchUpdate::Page(page)) => accept_search_page(&mut state, page),
+                    finish => {
+                        search_job = None;
+                        let result = match finish {
+                            Some(SearchUpdate::Done(result)) => result,
+                            _ => Err(ui_error("se cerró la búsqueda")),
+                        };
+                        finish_search(&mut state, result);
+                    }
+                }
+                dirty = true;
+                continue;
+            }
             change = audio.state.changed(), if audio_connected => {
                 if change.is_ok() {
                     let playback = audio.state.borrow_and_update().clone();
@@ -423,11 +451,56 @@ async fn event_loop(
             }
             continue;
         }
+        if let Some(Search::Editing(query)) = &mut state.search {
+            match key.code {
+                KeyCode::Esc => {
+                    state.search = None;
+                    state.message.clear();
+                }
+                KeyCode::Backspace => {
+                    query.pop();
+                }
+                KeyCode::Char(ch)
+                    if !ch.is_control()
+                        && !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && query.chars().count() < 240 =>
+                {
+                    query.push(ch);
+                }
+                KeyCode::Enter if query.trim().is_empty() => {
+                    state.message = "Escribí un artista o una canción.".into();
+                }
+                KeyCode::Enter if search_job.is_some() => {
+                    state.message = "Esperá a que termine la consulta anterior.".into();
+                }
+                KeyCode::Enter => {
+                    let query = query.trim().to_owned();
+                    state.search = Some(Search::Pending(query.clone()));
+                    state.message.clear();
+                    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+                    search_job = Some(receiver);
+                    spawn_blocking(move || {
+                        let result = Innertube::new().and_then(|provider| {
+                            provider.search_song_pages(&query, SEARCH_LIMIT, |page| {
+                                sender.send(SearchUpdate::Page(page)).is_ok()
+                            })
+                        });
+                        let _ = sender.send(SearchUpdate::Done(result));
+                    });
+                }
+                _ => {}
+            }
+            continue;
+        }
         if key.code == KeyCode::Char('q') {
             break Ok(());
         }
         match key.code {
-            KeyCode::Char(ch @ ('1' | '2' | '4')) => {
+            KeyCode::Char('s' | 'S') => {
+                state.edit_search();
+                continue;
+            }
+            KeyCode::Char(ch @ ('1' | '2' | '3' | '4')) => {
                 open_page(&mut state, tab_page(ch).unwrap(), &mut job, &download_root);
                 continue;
             }
@@ -455,6 +528,16 @@ async fn event_loop(
             })
         }) {
             move_in_view(&mut state, delta);
+            continue;
+        }
+        if state.online_list().is_some() {
+            match key.code {
+                KeyCode::Esc => {
+                    state.search = None;
+                    state.message.clear();
+                }
+                _ => {}
+            }
             continue;
         }
         if state.settings_open {
@@ -590,10 +673,50 @@ fn read_downloads(root: PathBuf) -> Job {
     })
 }
 
+fn accept_search_page(state: &mut State, page: Vec<InnertubeTrack>) {
+    match &mut state.search {
+        Some(Search::Pending(query)) => {
+            state.search = Some(Search::Complete {
+                query: std::mem::take(query),
+                result: Ok(page),
+                selected: 0,
+                loading: true,
+            });
+        }
+        Some(Search::Complete {
+            result: Ok(tracks),
+            loading: true,
+            ..
+        }) => tracks.extend(page),
+        _ => {}
+    }
+}
+
+fn finish_search(state: &mut State, result: Result<(), DomainError>) {
+    match &mut state.search {
+        Some(Search::Pending(query)) => {
+            state.search = Some(Search::Complete {
+                query: std::mem::take(query),
+                result: result.map(|()| Vec::new()),
+                selected: 0,
+                loading: false,
+            });
+        }
+        Some(Search::Complete { loading, .. }) => {
+            *loading = false;
+            if let Err(error) = result {
+                state.message = format!("Resultados parciales: {error}");
+            }
+        }
+        _ => {}
+    }
+}
+
 fn tab_page(ch: char) -> Option<Page> {
     Some(match ch {
         '1' => Page::Library(Browse::Tracks),
         '2' => Page::Downloads,
+        '3' => Page::Search,
         '4' => Page::Settings,
         _ => return None,
     })
@@ -639,7 +762,9 @@ fn move_in_view(state: &mut State, delta: isize) {
             .saturating_add_signed(delta)
             .min(len.saturating_sub(1))
     };
-    if state.settings_open {
+    if let Some(search) = state.online_list_mut() {
+        search.move_selection(delta);
+    } else if state.settings_open {
         // Vista de solo lectura, sin selección.
     } else if state.downloads_open {
         state.download_selection = bounded(state.download_selection, state.downloads.len());
@@ -696,6 +821,13 @@ fn playback_control(state: &State, key: KeyCode) -> Option<Control> {
         KeyCode::Char('X') => Some(Control::Stop),
         KeyCode::Char('+') => Some(Control::Volume(5)),
         KeyCode::Char('-') => Some(Control::Volume(-5)),
+        _ if state.online_list().is_some() => match key {
+            KeyCode::Char('a') => Some(Control::Add(state.online_list()?.selected_entry()?)),
+            KeyCode::Enter | KeyCode::Char('p') => {
+                Some(Control::Play(state.online_list()?.selected_entry()?))
+            }
+            _ => None,
+        },
         _ if state.queue_open => match key {
             KeyCode::Delete | KeyCode::Char('d') => Some(Control::Remove(state.queue_selection)),
             KeyCode::Enter | KeyCode::Char('p') => Some(Control::Select(state.queue_selection)),
@@ -744,6 +876,17 @@ mod tests {
     }
 
     #[test]
+    fn search_shortcut_does_not_stop_playback() {
+        let state = State::default();
+        assert!(playback_control(&state, KeyCode::Char('s')).is_none());
+        assert!(playback_control(&state, KeyCode::Char('S')).is_none());
+        assert!(matches!(
+            playback_control(&state, KeyCode::Char('X')),
+            Some(Control::Stop)
+        ));
+    }
+
+    #[test]
     fn playback_keys_work_as_function_keys_and_media_events() {
         for key in [KeyCode::F(5), KeyCode::Media(MediaKeyCode::TrackPrevious)] {
             assert!(matches!(function_playback(key), Some(Control::Previous)));
@@ -759,4 +902,74 @@ mod tests {
         }
     }
 
+    #[test]
+    fn tab_shortcuts_close_search_without_resetting_the_local_filter() {
+        let mut state = State {
+            filter: "solo local".into(),
+            search: Some(Search::Editing("consulta".into())),
+            ..State::default()
+        };
+        state.show_page(page_shortcut(4).unwrap());
+        assert!(state.queue_open);
+        assert!(state.search.is_none());
+        assert_eq!(state.filter, "solo local");
+        state.show_page(page_shortcut(2).unwrap());
+        assert!(!state.queue_open);
+        assert!(state.browse == Browse::Artists);
+        assert!(matches!(
+            function_playback(KeyCode::F(9)),
+            Some(Control::Toggle)
+        ));
+        assert!(matches!(
+            function_playback(KeyCode::Media(MediaKeyCode::TrackNext)),
+            Some(Control::Next)
+        ));
+    }
+
+    #[test]
+    fn three_opens_search_and_four_opens_settings() {
+        let mut state = State::default();
+        state.show_page(tab_page('3').unwrap());
+        assert!(matches!(state.search, Some(Search::Editing(_))));
+        state.show_page(tab_page('4').unwrap());
+        assert!(state.search.is_none());
+        assert!(state.settings_open);
+    }
+
+    #[test]
+    fn search_results_send_streaming_entries_to_the_queue() {
+        let url = "https://music.youtube.com/watch?v=wU26xVT_vBU";
+        let state = State {
+            filter: "filtro local".into(),
+            group_focused: true,
+            queue_open: true,
+            search: Some(Search::Complete {
+                query: "Daft Punk".into(),
+                result: Ok(vec![InnertubeTrack {
+                    video_id: "wU26xVT_vBU".into(),
+                    title: "One More Time".into(),
+                    artists: vec!["Daft Punk".into()],
+                    album: None,
+                    duration_secs: Some(321),
+                    thumbnail: None,
+                    url: url.into(),
+                }]),
+                selected: 0,
+                loading: false,
+            }),
+            ..State::default()
+        };
+        let Some(Control::Add(entry)) = playback_control(&state, KeyCode::Char('a')) else {
+            panic!("no se añadió el resultado seleccionado");
+        };
+        assert!(entry.is_streaming);
+        assert_eq!(entry.path, PathBuf::from(url));
+        assert_eq!(entry.duration_secs, 321);
+        assert!(matches!(
+            playback_control(&state, KeyCode::Enter),
+            Some(Control::Play(entry)) if entry.is_streaming
+        ));
+        assert!(playback_control(&state, KeyCode::Delete).is_none());
+        assert_eq!(state.filter, "filtro local");
+    }
 }
