@@ -639,12 +639,12 @@ async fn event_loop(
                 key
             }
             Ok(Event::Mouse(event)) => match mouse.handle(&mut state, event) {
-                mouse::Response::Key(KeyCode::Char(ch @ ('1' | '2' | '3' | '4'))) => {
+                mouse::Response::Key(KeyCode::Char(ch @ ('s' | 'S' | '1' | '2' | '4'))) => {
                     open_page(&mut state, tab_page(ch).unwrap(), &mut job, &download_root);
                     dirty = true;
                     continue;
                 }
-                mouse::Response::Key(KeyCode::Char('5')) => {
+                mouse::Response::Key(KeyCode::Char('3' | '5' | 't')) => {
                     toggle_themes(&mut state);
                     dirty = true;
                     continue;
@@ -696,6 +696,14 @@ async fn event_loop(
                 continue;
             }
         }
+        if matches!(key.code, KeyCode::Char('3' | 't' | '5'))
+            && !matches!(state.search, Some(Search::Editing(_)))
+            && state.draft.is_none()
+            && state.download_draft.is_none()
+        {
+            toggle_themes(&mut state);
+            continue;
+        }
         if matches!(state.overlay, Some(Overlay::Themes(_)))
             && let KeyCode::Char(ch) = key.code
             && let Some(page) = tab_page(ch)
@@ -705,10 +713,9 @@ async fn event_loop(
         }
         if let Some(overlay) = &mut state.overlay {
             match (overlay, key.code) {
-                (_, KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('?' | 't')) => {
+                (_, KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('?')) => {
                     state.overlay = None;
                 }
-                (_, KeyCode::Char('5')) => toggle_themes(&mut state),
                 (Overlay::Themes(index), KeyCode::Up | KeyCode::Char('k')) => {
                     *index = index.saturating_sub(1);
                 }
@@ -1182,9 +1189,9 @@ fn finish_search(state: &mut State, result: Result<(), DomainError>) {
 
 fn tab_page(ch: char) -> Option<Page> {
     Some(match ch {
+        's' | 'S' => Page::Search,
         '1' => Page::Recommendations,
         '2' => Page::Downloads,
-        '3' => Page::Search,
         '4' => Page::Settings,
         _ => return None,
     })
@@ -1781,9 +1788,9 @@ mod tests {
     }
 
     #[test]
-    fn three_opens_search_and_four_opens_settings() {
+    fn search_and_settings_tabs_open() {
         let mut state = State::default();
-        state.show_page(tab_page('3').unwrap());
+        state.show_page(tab_page('s').unwrap());
         assert!(matches!(state.search, Some(Search::Editing(_))));
         state.show_page(tab_page('4').unwrap());
         assert!(state.search.is_none());

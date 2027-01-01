@@ -188,18 +188,18 @@ pub(super) fn draw(
             } if !tracks.is_empty() => {
                 "↑/↓ mover · Enter reproducir · o perfil del artista · d descargar · rueda portada"
             }
-            Search::Complete { .. } => "3 buscar de nuevo · Esc volver",
+            Search::Complete { .. } => "s buscar de nuevo · Esc volver",
         }
     } else if state.settings_open {
-        "3 buscar · Esc volver · Editá config.toml para cambiar ajustes"
+        "s buscar · Esc volver · Editá config.toml para cambiar ajustes"
     } else if state.draft.is_some() {
         "Enter aplicar · Esc cancelar"
     } else if state.details.is_some() {
-        "3 buscar · ↑/↓ mover · a añadir · p reproducir · Esc volver"
+        "s buscar · ↑/↓ mover · a añadir · p reproducir · Esc volver"
     } else if state.downloads_open {
         "Tab/v vista canciones/álbumes/artistas · Enter reproducir · Supr eliminar · r reanudar · x pausar"
     } else if state.queue_open {
-        "3 buscar · j/k mover · Enter reproducir · d quitar · Espacio pausa · F12 detener"
+        "s buscar · j/k mover · Enter reproducir · d quitar · Espacio pausa · F12 detener"
     } else {
         "Rueda/↑↓ navegar · / filtrar · 5 temas · ? ayuda"
     };
@@ -454,11 +454,11 @@ fn draw_themes(frame: &mut Frame<'_>, area: Rect, saved: Theme, index: usize, hi
 
 pub(super) const HELP_ROWS: &[(&str, &str)] = &[
     (
-        "1 · 2 · 3 · 4 · 5",
-        "Recomendadas · Descargas · Buscar · Ajustes · Temas",
+        "s · 1 · 2 · 3 · 4",
+        "Buscar · Recomendadas · Descargas · Temas · Ajustes",
     ),
     ("F2 · F3 · F4", "Artistas · Álbumes · Cola"),
-    ("5 / t · b en Ajustes", "Temas · Biblioteca local"),
+    ("3 / t · b en Ajustes", "Temas · Biblioteca local"),
     ("F7 / F9 / Espacio", "Pausar o reanudar"),
     (
         "m · z",
@@ -519,16 +519,16 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, palette: Palette, offset: u16) {
 }
 
 fn draw_header(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut HitMap) {
-    let active = if matches!(state.overlay, Some(Overlay::Themes(_))) {
-        '5'
-    } else if state.search.is_some() {
-        '3'
-    } else if state.downloads_open {
-        '2'
-    } else if state.settings_open {
-        '4'
+    let active = if state.search.is_some() {
+        's'
     } else if state.showing_recommendations() {
         '1'
+    } else if state.downloads_open {
+        '2'
+    } else if matches!(state.overlay, Some(Overlay::Themes(_))) {
+        '3'
+    } else if state.settings_open {
+        '4'
     } else {
         '\0'
     };
@@ -538,13 +538,13 @@ fn draw_header(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut HitM
         state.palette(),
         hits,
         [
-            ('1', "1. Recomendadas"),
-            ('2', "2. Descargas"),
-            ('3', "3. Buscar"),
-            ('4', "4. Ajustes"),
-            ('5', "5. Temas"),
+            ("S. Buscar", KeyCode::Char('s'), active == 's'),
+            ("1. Recomendadas", KeyCode::Char('1'), active == '1'),
+            ("2. Descargas", KeyCode::Char('2'), active == '2'),
+            ("3. Temas", KeyCode::Char('3'), active == '3'),
+            ("4. Ajustes", KeyCode::Char('4'), active == '4'),
         ]
-        .map(|(key, label)| (label, KeyCode::Char(key), active == key)),
+        .into_iter(),
     );
 }
 
@@ -592,7 +592,7 @@ fn draw_actions(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut Hit
             Search::Complete { .. } if state.showing_recommendations() => {
                 (&[("Actualizar", KeyCode::Char('r'))], false)
             }
-            Search::Complete { .. } => (&[("Otra búsqueda", KeyCode::Char('3'))], false),
+            Search::Complete { .. } => (&[("Otra búsqueda", KeyCode::Char('s'))], false),
         }
     } else if state.downloads_open {
         (
@@ -649,7 +649,7 @@ fn draw_actions(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut Hit
         (mode.as_str(), KeyCode::Char('m')),
         (shuffle, KeyCode::Char('z')),
         (queue.as_str(), KeyCode::F(4)),
-        ("Temas", KeyCode::Char('5')),
+        ("Temas", KeyCode::Char('3')),
         ("Anterior", KeyCode::F(5)),
         ("Siguiente", KeyCode::F(8)),
         ("Detener", KeyCode::F(6)),
@@ -1439,16 +1439,16 @@ mod tests {
             assert_eq!(
                 tabs.split_whitespace().collect::<Vec<_>>(),
                 [
+                    "S.",
+                    "Buscar",
                     "1.",
                     "Recomendadas",
                     "2.",
                     "Descargas",
                     "3.",
-                    "Buscar",
+                    "Temas",
                     "4.",
-                    "Ajustes",
-                    "5.",
-                    "Temas"
+                    "Ajustes"
                 ]
             );
             assert_eq!(drawn.contains("Vista previa"), preview);
@@ -1623,7 +1623,7 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect();
-        assert!(drawn.contains("One More Time") && drawn.contains("3. Buscar"));
+        assert!(drawn.contains("One More Time") && drawn.contains("S. Buscar"));
         assert!(matches!(
             mouse.handle(&mut state, click),
             Response::Selected
@@ -1715,9 +1715,9 @@ mod tests {
         assert!(matches!(
             mouse.handle(
                 &mut state,
-                event(MouseEventKind::Down(MouseButton::Left), 38, 0)
+                event(MouseEventKind::Down(MouseButton::Left), 2, 0)
             ),
-            Response::Key(KeyCode::Char('3'))
+            Response::Key(KeyCode::Char('s'))
         ));
         state.search = Some(Search::Complete {
             query: "Prueba".into(),
