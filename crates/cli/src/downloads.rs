@@ -1,5 +1,6 @@
 use std::{
     fs::{self, OpenOptions},
+    io::ErrorKind,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -46,20 +47,7 @@ pub fn dispatch(cli: &Cli, action: &DownloadAction) -> Result<i32, DomainError> 
             serde_json::to_value(index.request_pause(*id)?).map_err(storage)?
         }
         DownloadAction::Remove { id } => {
-            let item = index.get(*id)?;
-            validate_name(&item.name)?;
-            let folder = root.join(id.to_string());
-            fs::create_dir_all(&folder).map_err(storage)?;
-            let _lock = lock_job(&folder)?;
-            for name in [&item.name, "audio.part"] {
-                let path = folder.join(name);
-                match fs::remove_file(path) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(storage(error)),
-                }
-            }
-            index.remove(*id)?;
+            remove(&root, &index, *id)?;
             serde_json::json!({"removed": id})
         }
         DownloadAction::Resume { id } => {
@@ -96,6 +84,27 @@ pub fn dispatch(cli: &Cli, action: &DownloadAction) -> Result<i32, DomainError> 
 
 pub fn destination(root: &Path, download: &Download) -> PathBuf {
     root.join(download.id.to_string()).join(&download.name)
+}
+
+fn remove_if_present(path: &Path) -> Result<(), DomainError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(storage(error)),
+    }
+}
+
+pub fn remove(root: &Path, index: &DownloadIndex, id: i64) -> Result<(), DomainError> {
+    index.get(id)?;
+    let folder = root.join(id.to_string());
+    fs::create_dir_all(&folder).map_err(storage)?;
+    let _lock = lock_job(&folder)?;
+    let item = index.get(id)?;
+    validate_name(&item.name)?;
+    let target = destination(root, &item);
+    remove_if_present(&target)?;
+    remove_if_present(&folder.join("audio.part"))?;
+    index.remove(id)
 }
 
 pub fn enqueue_song(
@@ -360,6 +369,32 @@ fn storage(err: impl std::fmt::Display) -> DomainError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removal_respects_the_transfer_lock_and_deletes_only_the_selected_download() {
+        let root = tempfile::tempdir().unwrap();
+        let index = DownloadIndex::open(root.path()).unwrap();
+        let first = index
+            .enqueue("one.mp3", "https://example.org/a.mp3")
+            .unwrap();
+        let other = index
+            .enqueue("two.mp3", "https://example.org/b.mp3")
+            .unwrap();
+        let target = destination(root.path(), &first);
+        let folder = target.parent().unwrap();
+        fs::create_dir(folder).unwrap();
+        let part = folder.join("audio.part");
+        fs::write(&target, b"audio").unwrap();
+        fs::write(&part, b"partial").unwrap();
+        let lock = lock_job(folder).unwrap();
+        assert!(remove(root.path(), &index, first.id).is_err());
+        assert!(target.is_file() && part.is_file());
+        drop(lock);
+
+        remove(root.path(), &index, first.id).unwrap();
+        assert!(!target.exists() && !part.exists());
+        assert_eq!(index.list().unwrap()[0].id, other.id);
+    }
 
     #[test]
     fn song_downloads_use_only_a_safe_artist_and_title_in_the_filename() {

@@ -156,6 +156,7 @@ pub(super) struct State {
     pub draft: Option<String>,
     pub search: Option<Search>,
     pub download_confirmation: Option<InnertubeTrack>,
+    pub delete_confirmation: Option<(i64, String)>,
     pub details: Option<TrackDetail>,
     pub details_offset: u16,
     pub message: String,
@@ -185,6 +186,7 @@ impl State {
         self.draft = None;
         self.download_draft = None;
         self.download_confirmation = None;
+        self.delete_confirmation = None;
         if page == Page::Search {
             self.edit_search();
             return;

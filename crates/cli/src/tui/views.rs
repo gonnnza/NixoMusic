@@ -93,6 +93,12 @@ pub(super) fn draw(
     }
     if matches!(state.overlay, Some(Overlay::Help(_))) {
         // La ayuda ocupa su propio panel.
+    } else if let Some((_, name)) = &state.delete_confirmation {
+        frame.render_widget(
+            Paragraph::new(format!("¿Eliminar «{}» del disco?", safe_text(name)))
+                .style(Style::default().fg(palette.warning)),
+            status,
+        );
     } else if let Some(track) = &state.download_confirmation {
         let prompt = if state.message.is_empty() {
             format!("Descargar MP3: {}", safe_text(&track.title))
@@ -138,6 +144,8 @@ pub(super) fn draw(
     }
     let hint = if matches!(state.overlay, Some(Overlay::Help(_))) {
         "↑/↓ desplazar · Esc volver"
+    } else if state.delete_confirmation.is_some() {
+        "Enter eliminar · Esc cancelar"
     } else if state.download_confirmation.is_some() {
         "Solo si tenés permiso · Enter confirmar · Esc cancelar"
     } else if state.download_draft.is_some() {
@@ -160,7 +168,7 @@ pub(super) fn draw(
     } else if state.details.is_some() {
         "3 buscar · ↑/↓ mover · a añadir · p reproducir · Esc volver"
     } else if state.downloads_open {
-        "Enter reproducir · r reanudar · x pausar descarga"
+        "Enter reproducir · Supr eliminar · r reanudar · x pausar descarga"
     } else if state.queue_open {
         "3 buscar · j/k mover · Enter reproducir · d quitar · Espacio pausa · F12 detener"
     } else {
@@ -271,6 +279,7 @@ pub(super) const HELP_ROWS: &[(&str, &str)] = &[
         "Enter / p · a · d",
         "Reproducir o abrir · Añadir a cola · Descargar canción",
     ),
+    ("Supr en Descargas", "Eliminar la descarga seleccionada"),
     ("+/- · Esc · q", "Volumen · Volver · Salir"),
 ];
 
@@ -329,6 +338,11 @@ fn draw_actions(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut Hit
     let back = [("Volver", KeyCode::Esc)];
     let (contextual, modal): (&[(&str, KeyCode)], bool) = if state.overlay.is_some() {
         (&back, true)
+    } else if state.delete_confirmation.is_some() {
+        (
+            &[("Sí, eliminar", KeyCode::Enter), ("Cancelar", KeyCode::Esc)],
+            true,
+        )
     } else if state.download_confirmation.is_some()
         || state.download_draft.is_some()
         || state.draft.is_some()
@@ -356,6 +370,7 @@ fn draw_actions(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut Hit
     } else if state.downloads_open {
         (
             &[
+                ("Eliminar", KeyCode::Delete),
                 ("Reproducir", KeyCode::Enter),
                 ("Añadir URL", KeyCode::Char('a')),
                 ("Iniciar", KeyCode::Char('r')),
@@ -490,10 +505,6 @@ fn draw_downloads(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut H
                 "failed" => "Falló",
                 _ => "Desconocido",
             };
-            let bytes = item.total.map_or_else(
-                || format!("{} B", item.bytes),
-                |total| format!("{}/{} B", item.bytes, total),
-            );
             let error = item
                 .error
                 .as_deref()
@@ -507,7 +518,7 @@ fn draw_downloads(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut H
             ListItem::new(Line::from(vec![
                 Span::styled(format!("{status} · "), Style::default().fg(color)),
                 Span::raw(format!(
-                    "{} · {bytes}{error}",
+                    "{}{error}",
                     safe_text(crate::downloads::display_name(item))
                 )),
             ]))

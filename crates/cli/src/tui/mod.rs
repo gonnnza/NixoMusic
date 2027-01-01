@@ -114,7 +114,7 @@ struct ScanProgress {
 enum ResultView {
     Library(Vec<TrackSummary>, Option<ScanStats>),
     Details(Option<Box<TrackDetail>>),
-    Downloads(Vec<Download>),
+    Downloads(Vec<Download>, Option<&'static str>),
     SongQueued(i64, Vec<Download>),
 }
 
@@ -262,7 +262,10 @@ async fn event_loop(
                 Ok(ResultView::Details(None)) => {
                     state.message = "La pista ya no está en el catálogo.".into()
                 }
-                Ok(ResultView::Downloads(downloads)) => {
+                Ok(ResultView::Downloads(downloads, message)) => {
+                    if let Some(message) = message {
+                        state.message = message.into();
+                    }
                     state.download_selection = state
                         .download_selection
                         .min(downloads.len().saturating_sub(1));
@@ -354,7 +357,7 @@ async fn event_loop(
                 continue;
             }
             _ = refresh_downloads.tick() => {
-                if state.downloads_open && job.is_none() {
+                if state.downloads_open && state.delete_confirmation.is_none() && job.is_none() {
                     job = Some(read_downloads(download_root.clone()));
                 }
                 continue;
@@ -422,6 +425,34 @@ async fn event_loop(
             }
             continue;
         }
+        if let Some((id, _)) = &state.delete_confirmation {
+            match key.code {
+                KeyCode::Esc => state.delete_confirmation = None,
+                KeyCode::Enter
+                    if started_download
+                        .as_ref()
+                        .is_some_and(|active| active.id == *id) =>
+                {
+                    state.delete_confirmation = None;
+                    state.message = "Pausá la descarga antes de eliminarla.".into();
+                }
+                KeyCode::Enter if job.is_none() => {
+                    let (id, _) = state.delete_confirmation.take().unwrap();
+                    let root = download_root.clone();
+                    state.message = "Eliminando descarga…".into();
+                    job = Some(spawn_blocking(move || {
+                        let index = DownloadIndex::open(&root)?;
+                        crate::downloads::remove(&root, &index, id)?;
+                        Ok(ResultView::Downloads(
+                            index.list()?,
+                            Some("Descarga eliminada."),
+                        ))
+                    }));
+                }
+                _ => {}
+            }
+            continue;
+        }
         if let Some(draft) = &mut state.download_draft {
             match key.code {
                 KeyCode::Esc => state.download_draft = None,
@@ -457,7 +488,7 @@ async fn event_loop(
                             job = Some(spawn_blocking(move || {
                                 let index = DownloadIndex::open(&root)?;
                                 index.enqueue(&name, &url)?;
-                                Ok(ResultView::Downloads(index.list()?))
+                                Ok(ResultView::Downloads(index.list()?, None))
                             }));
                         }
                     }
@@ -611,8 +642,14 @@ async fn event_loop(
                         job = Some(spawn_blocking(move || {
                             let index = DownloadIndex::open(&root)?;
                             index.request_pause(id)?;
-                            Ok(ResultView::Downloads(index.list()?))
+                            Ok(ResultView::Downloads(index.list()?, None))
                         }));
+                    }
+                }
+                KeyCode::Delete => {
+                    if let Some(download) = selected {
+                        state.delete_confirmation =
+                            Some((download.id, crate::downloads::display_name(download).into()));
                     }
                 }
                 KeyCode::Enter => {
@@ -710,7 +747,10 @@ async fn event_loop(
 
 fn read_downloads(root: PathBuf) -> Job {
     spawn_blocking(move || {
-        Ok(ResultView::Downloads(DownloadIndex::open(&root)?.list()?))
+        Ok(ResultView::Downloads(
+            DownloadIndex::open(&root)?.list()?,
+            None,
+        ))
     })
 }
 
