@@ -71,6 +71,22 @@ cargo build --release --features innertube
 ./target/release/nixomusic
 ```
 
+### Instalar el comando `nixo`
+
+Desde la raíz del proyecto, ejecutá una sola vez:
+
+```bash
+./scripts/install-nixo.sh
+```
+
+El script crea el enlace `~/.local/bin/nixo`, agrega `~/.local/bin` al `PATH` de bash y zsh si hace falta y compila el binario release cuando todavía no existe. Luego abrí una terminal nueva (o recargá tu shell) y ejecutá:
+
+```bash
+nixo
+```
+
+Para actualizar el reproductor no hace falta repetir el script: al recompilar con `cargo build --release --features innertube`, `nixo` usa el binario nuevo.
+
 ### Opciones de línea de comandos
 
 ```bash
