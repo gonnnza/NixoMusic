@@ -1,6 +1,6 @@
 use std::{
     fs::{self, OpenOptions},
-    io::ErrorKind,
+    io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -102,6 +102,16 @@ pub fn remove(root: &Path, index: &DownloadIndex, id: i64) -> Result<(), DomainE
     let item = index.get(id)?;
     validate_name(&item.name)?;
     let target = destination(root, &item);
+    if item
+        .song
+        .as_ref()
+        .is_some_and(|song| song.thumbnail.is_some())
+    {
+        if item.state == "complete" || already_published(&folder.join("audio.part"), &target) {
+            remove_if_present(&target.with_extension("jpg"))?;
+        }
+        remove_if_present(&folder.join("cover.part"))?;
+    }
     remove_if_present(&target)?;
     remove_if_present(&folder.join("audio.part"))?;
     index.remove(id)
@@ -227,6 +237,43 @@ fn lock_job(job_dir: &Path) -> Result<fs::File, DomainError> {
     Ok(lock)
 }
 
+/// Guarda el mismo JPEG que se incrustó en el MP3, sin sobrescribir una imagen existente.
+/// Devuelve la ruta solo si esta llamada publicó el archivo.
+fn save_cover(target: &Path, jpeg: &[u8]) -> Result<Option<PathBuf>, DomainError> {
+    let destination = target.with_extension("jpg");
+    let part = target.with_file_name("cover.part");
+    remove_if_present(&part)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part)
+        .map_err(storage)?;
+    let result = (|| {
+        file.write_all(jpeg).map_err(storage)?;
+        file.sync_all().map_err(storage)?;
+        drop(file);
+        match fs::hard_link(&part, &destination) {
+            Ok(()) => Ok(Some(destination)),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                // Permite retomar si la portada se publicó justo antes de una interrupción.
+                let mut existing = Vec::new();
+                fs::File::open(&destination)
+                    .map_err(storage)?
+                    .take(jpeg.len() as u64 + 1)
+                    .read_to_end(&mut existing)
+                    .map_err(storage)?;
+                if existing != jpeg {
+                    return Err(storage("ya existe una imagen distinta; no se sobrescribió"));
+                }
+                Ok(None)
+            }
+            Err(error) => Err(storage(error)),
+        }
+    })();
+    let _ = fs::remove_file(&part);
+    result
+}
+
 fn resume_locked(
     index: &DownloadIndex,
     current: &Download,
@@ -290,7 +337,7 @@ fn resume_locked(
         if !completed || cancelled() || index.get(id)?.pause_requested {
             return index.finish(id, "paused", None);
         }
-        if let Some(song) = &current.song {
+        let cover = if let Some(song) = &current.song {
             let cover = song.thumbnail.as_deref().and_then(load_cover_jpeg);
             if cancelled() || index.get(id)?.pause_requested {
                 return index.finish(id, "paused", None);
@@ -302,7 +349,10 @@ fn resume_locked(
                 song.album.as_deref(),
                 cover.as_deref(),
             )?;
-        }
+            cover
+        } else {
+            None
+        };
         if cancelled() || index.get(id)?.pause_requested {
             return index.finish(id, "paused", None);
         }
@@ -310,7 +360,17 @@ fn resume_locked(
             let bytes = fs::metadata(part).map_err(storage)?.len() as i64;
             index.progress(id, bytes, Some(bytes), None)?;
         }
-        publish(part, target)?;
+        let published_cover = cover
+            .as_deref()
+            .map(|jpeg| save_cover(target, jpeg))
+            .transpose()?
+            .flatten();
+        if let Err(error) = publish(part, target) {
+            if let Some(path) = published_cover {
+                let _ = fs::remove_file(path);
+            }
+            return Err(error);
+        }
         let result = index.finish(id, "complete", None)?;
         let _ = fs::remove_file(part);
         Ok(result)
@@ -369,6 +429,40 @@ fn storage(err: impl std::fmt::Display) -> DomainError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn song_cover_is_saved_next_to_audio_and_removed_with_the_download() {
+        let root = tempfile::tempdir().unwrap();
+        let index = DownloadIndex::open(root.path()).unwrap();
+        let item = index
+            .enqueue_song(
+                "Artista - Canción.mp3",
+                "https://music.youtube.com/watch?v=wU26xVT_vBU",
+                &DownloadSong {
+                    title: "Canción".into(),
+                    artist: Some("Artista".into()),
+                    album: None,
+                    thumbnail: Some("https://i.ytimg.com/vi/wU26xVT_vBU/hqdefault.jpg".into()),
+                },
+            )
+            .unwrap();
+        let target = destination(root.path(), &item);
+        fs::create_dir(target.parent().unwrap()).unwrap();
+        fs::write(&target, b"audio").unwrap();
+
+        let jpeg = b"\xff\xd8\xff\xe0test\xff\xd9";
+        let cover = save_cover(&target, jpeg).unwrap().unwrap();
+        assert_eq!(cover.file_name().unwrap(), "Artista - Canción.jpg");
+        assert_eq!(fs::read(&cover).unwrap(), jpeg);
+        assert_eq!(save_cover(&target, jpeg).unwrap(), None);
+        assert!(save_cover(&target, b"another image").is_err());
+        assert_eq!(fs::read(&cover).unwrap(), jpeg);
+        assert!(!target.with_file_name("cover.part").exists());
+
+        index.finish(item.id, "complete", None).unwrap();
+        remove(root.path(), &index, item.id).unwrap();
+        assert!(!target.exists() && !cover.exists());
+    }
 
     #[test]
     fn removal_respects_the_transfer_lock_and_deletes_only_the_selected_download() {
