@@ -580,6 +580,7 @@ fn draw_actions(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut Hit
                 &[
                     ("Reproducir", KeyCode::Enter),
                     ("Añadir", KeyCode::Char('a')),
+                    ("Perfil artista", KeyCode::Char('o')),
                     ("Descargar", KeyCode::Char('d')),
                 ],
                 false,
@@ -1270,7 +1271,7 @@ mod tests {
             .collect();
         assert_eq!(
             row.trim(),
-            "Reproducir   Añadir   Descargar   Continuar   Modo: Lista   Azar: no   Cola (0)   Temas   Anterior   Siguiente   Detener   Ayuda"
+            "Reproducir   Añadir   Perfil artista   Descargar   Continuar   Modo: Lista   Azar: no   Cola (0)   Temas   Anterior   Siguiente   Detener   Ayuda"
         );
     }
 
