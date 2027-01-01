@@ -26,6 +26,7 @@ pub(super) enum Page {
 
 #[derive(Clone, Copy)]
 pub(super) enum Overlay {
+    Themes(usize),
     Help(u16),
 }
 
@@ -148,6 +149,7 @@ impl Browse {
 
 #[derive(Default)]
 pub(super) struct State {
+    pub theme: Theme,
     pub overlay: Option<Overlay>,
     pub tracks: Vec<TrackSummary>,
     pub visible: Vec<usize>,
@@ -177,7 +179,11 @@ pub(super) struct State {
 
 impl State {
     pub fn palette(&self) -> Palette {
-        Theme::default().palette()
+        match self.overlay {
+            Some(Overlay::Themes(index)) => Theme::ALL[index],
+            _ => self.theme,
+        }
+        .palette()
     }
 
     pub fn show_page(&mut self, page: Page) {

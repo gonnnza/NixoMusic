@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 
-use super::state::State;
+use super::state::{Overlay, State};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ListId {
@@ -12,6 +12,7 @@ pub(super) enum ListId {
     Search,
     Queue,
     Downloads,
+    Themes,
 }
 
 impl ListId {
@@ -30,6 +31,10 @@ impl ListId {
             Self::Search => state.online_list().map_or(0, |search| search.index()),
             Self::Queue => state.queue_selection,
             Self::Downloads => state.download_selection,
+            Self::Themes => match state.overlay {
+                Some(Overlay::Themes(index)) => index,
+                _ => 0,
+            },
         }
     }
 
@@ -42,6 +47,7 @@ impl ListId {
                 .map_or(0, |search| search.result_count()),
             Self::Queue => state.playback.queue.len(),
             Self::Downloads => state.downloads.len(),
+            Self::Themes => super::theme::Theme::ALL.len(),
         }
     }
 
@@ -68,6 +74,7 @@ impl ListId {
             }
             Self::Queue => state.queue_selection = index,
             Self::Downloads => state.download_selection = index,
+            Self::Themes => state.overlay = Some(Overlay::Themes(index)),
         }
         true
     }

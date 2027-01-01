@@ -46,6 +46,7 @@ use ratatui::{Terminal, backend::CrosstermBackend};
 use tokio::task::{JoinHandle, spawn_blocking};
 
 use state::{Browse, DownloadDraft, Overlay, Page, Search, State};
+use theme::Theme;
 
 pub(crate) fn should_launch(stdin: bool, stdout: bool, no_color: Option<&OsStr>) -> bool {
     stdin && stdout && no_color != Some(OsStr::new("1"))
@@ -142,17 +143,18 @@ pub(crate) async fn run(
     config_path: Option<PathBuf>,
     data_dir: Option<PathBuf>,
 ) -> Result<(), DomainError> {
-    let (config, db, data_root) = spawn_blocking(move || {
+    let (config, db, data_root, theme) = spawn_blocking(move || {
         let config = Config::load(config_path.as_deref())?;
         let data_root = config.data_directory(data_dir.as_deref())?;
         let db = CatalogDb::open(&data_root.join("catalog.db"))?;
-        Ok::<_, DomainError>((Arc::new(config), Arc::new(db), data_root))
+        let theme = Theme::load(&data_root);
+        Ok::<_, DomainError>((Arc::new(config), Arc::new(db), data_root, theme))
     })
     .await
     .map_err(ui_error)??;
     let screen = Screen::enter().map_err(ui_error)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout())).map_err(ui_error)?;
-    let result = event_loop(&mut terminal, config, db, data_root).await;
+    let result = event_loop(&mut terminal, config, db, data_root, theme).await;
     drop(terminal);
     drop(screen);
     result
@@ -163,9 +165,11 @@ async fn event_loop(
     config: Arc<Config>,
     db: Arc<CatalogDb>,
     data_root: PathBuf,
+    theme: Theme,
 ) -> Result<(), DomainError> {
     let download_root = data_root.join("downloads");
     let mut state = State {
+        theme,
         message: "Cargando catálogo…".into(),
         settings: vec![
             ("Catálogo".into(), db.path().display().to_string()),
@@ -379,6 +383,11 @@ async fn event_loop(
                     dirty = true;
                     continue;
                 }
+                mouse::Response::Key(KeyCode::Char('5')) => {
+                    toggle_themes(&mut state);
+                    dirty = true;
+                    continue;
+                }
                 mouse::Response::Key(code) => KeyEvent::new(code, KeyModifiers::NONE),
                 mouse::Response::Selected => {
                     dirty = true;
@@ -421,10 +430,35 @@ async fn event_loop(
                 continue;
             }
         }
+        if matches!(state.overlay, Some(Overlay::Themes(_)))
+            && let KeyCode::Char(ch) = key.code
+            && let Some(page) = tab_page(ch)
+        {
+            open_page(&mut state, page, &mut job, &download_root);
+            continue;
+        }
         if let Some(overlay) = &mut state.overlay {
             match (overlay, key.code) {
                 (_, KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('?' | 't')) => {
                     state.overlay = None;
+                }
+                (_, KeyCode::Char('5')) => toggle_themes(&mut state),
+                (Overlay::Themes(index), KeyCode::Up | KeyCode::Char('k')) => {
+                    *index = index.saturating_sub(1);
+                }
+                (Overlay::Themes(index), KeyCode::Down | KeyCode::Char('j')) => {
+                    *index = (*index + 1).min(Theme::ALL.len() - 1);
+                }
+                (Overlay::Themes(index), KeyCode::Enter) => {
+                    let theme = Theme::ALL[*index];
+                    state.theme = theme;
+                    state.overlay = None;
+                    let root = data_root.clone();
+                    state.message = match spawn_blocking(move || theme.save(&root)).await {
+                        Ok(Ok(())) => format!("Tema guardado: {}", theme.name()),
+                        Ok(Err(error)) => format!("Tema aplicado, no se pudo guardar: {error}"),
+                        Err(error) => format!("Tema aplicado, no se pudo guardar: {error}"),
+                    };
                 }
                 (Overlay::Help(offset), KeyCode::Up | KeyCode::Char('k')) => {
                     *offset = offset.saturating_sub(1);
@@ -597,6 +631,10 @@ async fn event_loop(
             }
             KeyCode::Char(ch @ ('1' | '2' | '3' | '4')) => {
                 open_page(&mut state, tab_page(ch).unwrap(), &mut job, &download_root);
+                continue;
+            }
+            KeyCode::Char('5' | 't') => {
+                toggle_themes(&mut state);
                 continue;
             }
             KeyCode::Char('?') => {
@@ -853,6 +891,14 @@ fn open_page(
     if page == Page::Downloads && job.is_none() {
         *job = Some(read_downloads(download_root.to_owned()));
     }
+}
+
+fn toggle_themes(state: &mut State) {
+    state.overlay = if matches!(state.overlay, Some(Overlay::Themes(_))) {
+        None
+    } else {
+        Some(Overlay::Themes(state.theme.index()))
+    };
 }
 
 fn selection_delta(key: KeyCode, page: impl FnOnce() -> isize) -> Option<isize> {

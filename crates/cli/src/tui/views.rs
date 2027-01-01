@@ -11,7 +11,7 @@ use ratatui::{
 use super::{
     mouse::{HitMap, ListId},
     state::{Browse, DownloadDraft, Overlay, Search, State, detail_fields},
-    theme::Palette,
+    theme::{Palette, Theme},
 };
 
 pub(super) fn draw(
@@ -47,12 +47,14 @@ pub(super) fn draw(
         playback,
     );
     draw_actions(frame, actions, state, &mut hits);
-    if let Some(Overlay::Help(offset)) = state.overlay {
+    if let Some(Overlay::Themes(index)) = state.overlay {
+        draw_themes(frame, body, state.theme, index, &mut hits);
+    } else if let Some(Overlay::Help(offset)) = state.overlay {
         draw_help(frame, body, palette, offset);
     } else if let Some(search) = state.online_list() {
         draw_search(frame, body, state, search, &mut hits);
     } else if state.settings_open {
-        let lines = state
+        let mut lines = state
             .settings
             .iter()
             .map(|(key, value)| {
@@ -62,6 +64,10 @@ pub(super) fn draw(
                 ])
             })
             .collect::<Vec<_>>();
+        lines.insert(
+            0,
+            Line::from(format!("Tema: {} · 5 para cambiar", state.theme.name())),
+        );
         frame.render_widget(
             Paragraph::new(lines)
                 .wrap(Wrap { trim: false })
@@ -91,8 +97,14 @@ pub(super) fn draw(
     } else {
         draw_browser(frame, body, state, &mut hits);
     }
-    if matches!(state.overlay, Some(Overlay::Help(_))) {
-        // La ayuda ocupa su propio panel.
+    if let Some(Overlay::Themes(index)) = state.overlay {
+        frame.render_widget(
+            Paragraph::new(format!("Vista previa: {}", Theme::ALL[index].name()))
+                .style(Style::default().fg(palette.accent)),
+            status,
+        );
+    } else if matches!(state.overlay, Some(Overlay::Help(_))) {
+        // La ayuda ocupa su propio panel; no mostrar avisos de la vista que queda detrás.
     } else if let Some((_, name)) = &state.delete_confirmation {
         frame.render_widget(
             Paragraph::new(format!("¿Eliminar «{}» del disco?", safe_text(name)))
@@ -142,7 +154,9 @@ pub(super) fn draw(
     } else {
         frame.render_widget(Paragraph::new(safe_text(&state.message)), status);
     }
-    let hint = if matches!(state.overlay, Some(Overlay::Help(_))) {
+    let hint = if matches!(state.overlay, Some(Overlay::Themes(_))) {
+        "↑/↓ vista previa · Enter guardar · 1–4 cambiar de vista sin guardar"
+    } else if matches!(state.overlay, Some(Overlay::Help(_))) {
         "↑/↓ desplazar · Esc volver"
     } else if state.delete_confirmation.is_some() {
         "Enter eliminar · Esc cancelar"
@@ -172,7 +186,7 @@ pub(super) fn draw(
     } else if state.queue_open {
         "3 buscar · j/k mover · Enter reproducir · d quitar · Espacio pausa · F12 detener"
     } else {
-        "Rueda/↑↓ navegar · / filtrar · ? ayuda"
+        "Rueda/↑↓ navegar · / filtrar · 5 temas · ? ayuda"
     };
     frame.render_widget(
         Paragraph::new(hint)
@@ -256,12 +270,49 @@ fn draw_search(
     );
 }
 
+fn draw_themes(frame: &mut Frame<'_>, area: Rect, saved: Theme, index: usize, hits: &mut HitMap) {
+    let preview = Theme::ALL[index].palette();
+    let rows = Theme::ALL.into_iter().map(|theme| {
+        let palette = theme.palette();
+        let mut spans = [
+            palette.accent,
+            palette.success,
+            palette.warning,
+            palette.error,
+        ]
+        .into_iter()
+        .map(|color| Span::styled("■ ", Style::default().fg(color)))
+        .collect::<Vec<_>>();
+        spans.push(Span::raw(theme.name()));
+        if theme == saved {
+            spans.push(Span::styled(
+                " · guardado",
+                Style::default().fg(preview.muted),
+            ));
+        }
+        ListItem::new(Line::from(spans))
+    });
+    let mut list_state = ListState::default().with_selected(Some(index));
+    let block = panel(preview, " Temas ".into(), true);
+    let inner = block.inner(area);
+    frame.render_stateful_widget(
+        List::new(rows)
+            .block(block)
+            .highlight_symbol("› ")
+            .highlight_style(preview.selection()),
+        area,
+        &mut list_state,
+    );
+    hits.list(inner, ListId::Themes, list_state.offset(), Theme::ALL.len());
+}
+
 pub(super) const HELP_ROWS: &[(&str, &str)] = &[
     (
-        "1 · 2 · 3 · 4",
-        "Biblioteca · Descargas · Buscar · Ajustes",
+        "1 · 2 · 3 · 4 · 5",
+        "Biblioteca · Descargas · Buscar · Ajustes · Temas",
     ),
     ("F2 · F3 · F4", "Artistas · Álbumes · Cola"),
+    ("5 / t · b en Ajustes", "Temas · Biblioteca local"),
     ("F7 / F9 / Espacio", "Pausar o reanudar"),
     (
         "F5 · F6 · F8",
@@ -306,7 +357,9 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, palette: Palette, offset: u16) {
 }
 
 fn draw_header(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut HitMap) {
-    let active = if state.search.is_some() {
+    let active = if matches!(state.overlay, Some(Overlay::Themes(_))) {
+        '5'
+    } else if state.search.is_some() {
         '3'
     } else if state.downloads_open {
         '2'
@@ -327,6 +380,7 @@ fn draw_header(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut HitM
             ('2', "2. Descargas"),
             ('3', "3. Buscar"),
             ('4', "4. Ajustes"),
+            ('5', "5. Temas"),
         ]
         .map(|(key, label)| (label, KeyCode::Char(key), active == key)),
     );
@@ -337,7 +391,14 @@ fn draw_actions(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut Hit
     let confirm = [("Aceptar", KeyCode::Enter), ("Cancelar", KeyCode::Esc)];
     let back = [("Volver", KeyCode::Esc)];
     let (contextual, modal): (&[(&str, KeyCode)], bool) = if state.overlay.is_some() {
-        (&back, true)
+        if matches!(state.overlay, Some(Overlay::Themes(_))) {
+            (
+                &[("Guardar tema", KeyCode::Enter), ("Cancelar", KeyCode::Esc)],
+                true,
+            )
+        } else {
+            (&back, true)
+        }
     } else if state.delete_confirmation.is_some() {
         (
             &[("Sí, eliminar", KeyCode::Enter), ("Cancelar", KeyCode::Esc)],
@@ -414,6 +475,7 @@ fn draw_actions(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut Hit
     let shared = [
         (toggle, KeyCode::F(7)),
         (queue.as_str(), KeyCode::F(4)),
+        ("Temas", KeyCode::Char('5')),
         ("Anterior", KeyCode::F(5)),
         ("Siguiente", KeyCode::F(8)),
         ("Detener", KeyCode::F(6)),
@@ -898,6 +960,8 @@ mod tests {
                     "Buscar",
                     "4.",
                     "Ajustes",
+                    "5.",
+                    "Temas"
                 ]
             );
             assert_eq!(drawn.contains("Vista previa"), preview);
@@ -974,6 +1038,31 @@ mod tests {
             ),
             Response::Key(KeyCode::Delete)
         ));
+    }
+
+    #[test]
+    fn theme_preview_changes_the_palette_without_changing_the_saved_theme() {
+        let mut terminal = Terminal::new(TestBackend::new(64, 16)).unwrap();
+        let state = State {
+            theme: Theme::CatppuccinMocha,
+            overlay: Some(Overlay::Themes(Theme::TokyoNight.index())),
+            ..State::default()
+        };
+        terminal
+            .draw(|frame| {
+                draw(frame, &state, None);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let drawn: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(drawn.contains("Catppuccin Mocha · guardado"));
+        assert!(drawn.contains("Vista previa: Tokyo Night"));
+        assert!(
+            buffer
+                .content()
+                .iter()
+                .any(|cell| cell.bg == Theme::TokyoNight.palette().background)
+        );
     }
 
     #[test]
