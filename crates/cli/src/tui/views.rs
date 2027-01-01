@@ -43,7 +43,7 @@ pub(super) fn draw(
     let mut hits = HitMap::new(body);
     draw_header(frame, header, state, &mut hits);
     frame.render_widget(
-        Paragraph::new(playback_line(&state.playback, palette))
+        Paragraph::new(playback_line(&state.playback, state.system_volume, palette))
             .style(Style::default().bg(palette.surface)),
         playback,
     );
@@ -730,6 +730,7 @@ fn draw_downloads(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut H
 
 fn playback_line(
     snapshot: &Snapshot,
+    system_volume: Option<super::system_volume::Volume>,
     palette: Palette,
 ) -> Line<'static> {
     let (status, color) = match snapshot.status {
@@ -752,12 +753,23 @@ fn playback_line(
             safe_text(&entry.title)
         )
     });
+    let (volume, muted, label) = system_volume.map_or(
+        (u32::from(snapshot.volume), snapshot.volume == 0, "Vol"),
+        |system| {
+            (
+                system.percent,
+                system.muted || system.percent == 0,
+                "Sistema",
+            )
+        },
+    );
+    let mute_label = if muted { " (silenciado)" } else { "" };
     Line::from(vec![
         Span::styled(
             format!(" {status}"),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
-        Span::raw(format!(" · Vol {}%{track_summary}", snapshot.volume)),
+        Span::raw(format!(" · {label} {volume}%{mute_label}{track_summary}")),
     ])
 }
 
@@ -1086,6 +1098,29 @@ mod tests {
         assert_eq!(
             row.trim(),
             "Reproducir   Añadir   Descargar   Continuar   Cola (0)   Temas   Anterior   Siguiente   Detener   Ayuda"
+        );
+    }
+
+    #[test]
+    fn playback_bar_prefers_system_volume_and_displays_external_mute() {
+        let state = State::default();
+        let system = super::super::system_volume::Volume {
+            percent: 125,
+            muted: true,
+        };
+        let line = playback_line(&state.playback, Some(system), state.palette());
+        let text = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert_eq!(text, " Detenido · Sistema 125% (silenciado)");
+        let fallback = playback_line(&state.playback, None, state.palette());
+        assert!(
+            fallback
+                .spans
+                .iter()
+                .any(|span| span.content.contains("Vol 75%"))
         );
     }
 

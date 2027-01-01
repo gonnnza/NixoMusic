@@ -2,6 +2,7 @@ mod audio;
 mod mouse;
 mod recommendations;
 mod state;
+mod system_volume;
 mod theme;
 mod views;
 
@@ -394,13 +395,14 @@ async fn event_loop(
             }
             change = audio.state.changed(), if audio_connected => {
                 if change.is_ok() {
-                    let playback = audio.state.borrow_and_update().clone();
-                    if let Some(error) = &playback.error {
+                    let now = audio.state.borrow_and_update().clone();
+                    if let Some(error) = &now.playback.error {
                         state.message = error.clone();
                     } else if state.playback.error.is_some() {
                         state.message.clear();
                     }
-                    state.update_playback(playback);
+                    state.system_volume = now.system_volume;
+                    state.update_playback(now.playback);
                 } else {
                     audio_connected = false;
                     state.message = "El servicio de audio no está disponible.".into();

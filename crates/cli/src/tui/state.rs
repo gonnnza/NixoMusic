@@ -194,6 +194,7 @@ pub(super) struct State {
     pub group: usize,
     pub group_focused: bool,
     pub playback: Snapshot,
+    pub system_volume: Option<super::system_volume::Volume>,
     pub queue_open: bool,
     pub queue_selection: usize,
     pub downloads_open: bool,
