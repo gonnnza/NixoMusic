@@ -4,7 +4,10 @@
 //! artistas y álbumes). No implementa PO tokens, BotGuard ni resolución de
 //! streams; la reproducción/descarga de audio no forma parte de este módulo.
 
-use std::time::Duration;
+use std::{
+    collections::HashSet,
+    time::Duration,
+};
 
 use nixomusic_core::{
     DomainError,
@@ -19,6 +22,8 @@ use serde_json::{Value, json};
 
 const ENDPOINT: &str = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false";
 const DEFAULT_CLIENT_VERSION: &str = "1.20250310.01.00";
+// Filtro «Canciones»; la búsqueda general también devuelve tarjetas y artistas.
+const SONGS_FILTER: &str = "EgWKAQIIAWoKEAkQChAFEAMQBA%3D%3D";
 const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0";
 
 fn error(message: &'static str) -> DomainError {
@@ -68,13 +73,33 @@ impl Innertube {
     }
 
     pub fn search_songs(&self, query: &str, limit: u8) -> Result<Vec<InnertubeTrack>, DomainError> {
+        let mut tracks = Vec::new();
+        let result = self.search_song_pages(query, limit, |page| {
+            tracks.extend(page);
+            true
+        });
+        if tracks.is_empty() {
+            result?;
+        }
+        Ok(tracks)
+    }
+
+    /// Publica los resultados por página. `false` cancela la consulta.
+    pub fn search_song_pages(
+        &self,
+        query: &str,
+        limit: u8,
+        mut on_page: impl FnMut(Vec<InnertubeTrack>) -> bool,
+    ) -> Result<(), DomainError> {
         if query.trim().is_empty() || query.chars().count() > 240 {
             return Err(DomainError::ConfigError(
                 "la consulta debe tener entre 1 y 240 caracteres".into(),
             ));
         }
-        let body = json!({
-            "context": {
+        if limit == 0 {
+            return Ok(());
+        }
+        let context = json!({
                 "client": {
                     "clientName": "WEB_REMIX",
                     "clientVersion": self.client_version,
@@ -83,10 +108,24 @@ impl Innertube {
                     "platform": "DESKTOP",
                     "userAgent": BROWSER_UA
                 }
-            },
-            "query": query
         });
-        let body_bytes = serde_json::to_vec(&body)
+        let first = self.request_search(&json!({
+            "context": &context,
+            "query": query,
+            "params": SONGS_FILTER
+        }))?;
+        collect_pages(first, usize::from(limit), &mut on_page, |token| {
+            // InnerTube serializa los tokens de continuación escapados para URLs.
+            let token = token
+                .replace("%3D", "=")
+                .replace("%2B", "+")
+                .replace("%2F", "/");
+            self.request_search(&json!({ "context": &context, "continuation": token }))
+        })
+    }
+
+    fn request_search(&self, body: &Value) -> Result<Value, DomainError> {
+        let body_bytes = serde_json::to_vec(body)
             .map_err(|_| error("no se pudo preparar la consulta InnerTube"))?;
         let response = self
             .http
@@ -113,12 +152,8 @@ impl Innertube {
         let bytes = response
             .bytes()
             .map_err(|_| error("no se pudo leer la respuesta InnerTube"))?;
-        let payload: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| error("respuesta InnerTube con formato inesperado"))?;
-        Ok(parse_search(&payload)
-            .into_iter()
-            .take(limit as usize)
-            .collect())
+        serde_json::from_slice(&bytes)
+            .map_err(|_| error("respuesta InnerTube con formato inesperado"))
     }
 }
 
@@ -213,12 +248,26 @@ fn parse_renderer(renderer: &Value) -> Option<InnertubeTrack> {
         .to_owned();
     let title = column_text(renderer, 0)?;
     let second = column_text(renderer, 1).unwrap_or_default();
-    let (artists, album) = split_second_column(&second);
-    let duration = fixed_column_text(renderer).and_then(|value| parse_duration(&value));
+    let (metadata, inline_duration) = second
+        .rsplit_once('•')
+        .filter(|(_, last)| last.contains(':'))
+        .and_then(|(metadata, last)| Some((metadata, Some(parse_duration(last)?))))
+        .unwrap_or((&second, None));
+    let (artists, album) = split_second_column(metadata);
+    let duration = fixed_column_text(renderer)
+        .and_then(|value| parse_duration(&value))
+        .or(inline_duration);
     let thumbnail = renderer
-        .pointer("/thumbnail/thumbnails")
+        .pointer("/thumbnail/musicThumbnailRenderer/thumbnail/thumbnails")
+        .or_else(|| renderer.pointer("/thumbnail/thumbnails"))
         .and_then(Value::as_array)
-        .and_then(|thumbs| thumbs.last())
+        .and_then(|thumbs| {
+            thumbs.iter().max_by_key(|thumb| {
+                let width = thumb.get("width").and_then(Value::as_u64).unwrap_or(0);
+                let height = thumb.get("height").and_then(Value::as_u64).unwrap_or(0);
+                width.saturating_mul(height)
+            })
+        })
         .and_then(|thumb| thumb.get("url"))
         .and_then(Value::as_str)
         .map(str::to_owned);
@@ -233,14 +282,16 @@ fn parse_renderer(renderer: &Value) -> Option<InnertubeTrack> {
     })
 }
 
-pub(crate) fn parse_search(payload: &Value) -> Vec<InnertubeTrack> {
-    let mut tracks = Vec::new();
-    let Some(tabs) = payload
+fn parse_search(payload: &Value) -> (Vec<InnertubeTrack>, Option<&str>) {
+    let mut shelves = Vec::new();
+    if let Some(shelf) = payload.pointer("/continuationContents/musicShelfContinuation") {
+        shelves.push(shelf);
+    }
+    let tabs = payload
         .pointer("/contents/tabbedSearchResultsRenderer/tabs")
         .and_then(Value::as_array)
-    else {
-        return tracks;
-    };
+        .into_iter()
+        .flatten();
     for tab in tabs {
         let Some(sections) = tab
             .pointer("/tabRenderer/content/sectionListRenderer/contents")
@@ -248,23 +299,65 @@ pub(crate) fn parse_search(payload: &Value) -> Vec<InnertubeTrack> {
         else {
             continue;
         };
-        for section in sections {
-            let Some(contents) = section
-                .pointer("/musicShelfRenderer/contents")
-                .and_then(Value::as_array)
-            else {
-                continue;
-            };
-            for item in contents {
-                if let Some(renderer) = item.get("musicResponsiveListItemRenderer")
-                    && let Some(track) = parse_renderer(renderer)
-                {
-                    tracks.push(track);
-                }
-            }
-        }
+        shelves.extend(
+            sections
+                .iter()
+                .filter_map(|section| section.get("musicShelfRenderer")),
+        );
     }
-    tracks
+    let tracks = shelves
+        .iter()
+        .filter_map(|shelf| shelf.get("contents")?.as_array())
+        .flatten()
+        .filter_map(|item| parse_renderer(item.get("musicResponsiveListItemRenderer")?))
+        .collect();
+    let next = shelves
+        .iter()
+        .find_map(|shelf| {
+            shelf
+                .get("continuations")?
+                .as_array()?
+                .iter()
+                .find_map(|entry| {
+                    entry
+                        .pointer("/nextContinuationData/continuation")?
+                        .as_str()
+                })
+        })
+        .filter(|token| !token.is_empty() && token.len() <= 4096);
+    (tracks, next)
+}
+
+fn collect_pages(
+    mut payload: Value,
+    limit: usize,
+    on_page: &mut impl FnMut(Vec<InnertubeTrack>) -> bool,
+    mut fetch: impl FnMut(&str) -> Result<Value, DomainError>,
+) -> Result<(), DomainError> {
+    let mut ids = HashSet::new();
+    let mut tokens = HashSet::new();
+    let mut remaining = limit;
+    const MAX_PAGES: usize = 15;
+    for page_number in 1..=MAX_PAGES {
+        let (page, next) = parse_search(&payload);
+        let tracks: Vec<_> = page
+            .into_iter()
+            .filter(|track| ids.insert(track.video_id.clone()))
+            .take(remaining)
+            .collect();
+        remaining -= tracks.len();
+        if !tracks.is_empty() && !on_page(tracks) {
+            break;
+        }
+        let Some(token) = next.filter(|_| remaining > 0 && page_number < MAX_PAGES) else {
+            break;
+        };
+        if !tokens.insert(token.to_owned()) {
+            break;
+        }
+        payload = fetch(token)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -294,7 +387,7 @@ mod tests {
     #[test]
     fn parses_song_shelf_like_archivetune() {
         let payload: Value = serde_json::from_str(FIXTURE).unwrap();
-        let tracks = parse_search(&payload);
+        let (tracks, _) = parse_search(&payload);
         assert_eq!(tracks.len(), 1);
         let track = &tracks[0];
         assert_eq!(track.video_id, "abc123");
@@ -314,4 +407,65 @@ mod tests {
         assert_eq!(artists, ["A", "B"]);
         assert_eq!(album.as_deref(), Some("Single"));
     }
+
+    #[test]
+    fn parses_duration_in_song_search_subtitle() {
+        let mut payload: Value = serde_json::from_str(FIXTURE).unwrap();
+        let renderer = payload.pointer_mut(
+            "/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0/musicShelfRenderer/contents/0/musicResponsiveListItemRenderer",
+        ).unwrap();
+        renderer.as_object_mut().unwrap().remove("fixedColumns");
+        renderer["flexColumns"][1]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]
+            [0]["text"] = json!("Artista Uno • Álbum Demo • 5:21");
+        let (tracks, _) = parse_search(&payload);
+        assert_eq!(tracks[0].duration_secs, Some(321));
+        assert_eq!(tracks[0].album.as_deref(), Some("Álbum Demo"));
+    }
+
+    #[test]
+    fn fetches_multiple_pages_until_a_hundred_unique_songs() {
+        let mut initial: Value = serde_json::from_str(FIXTURE).unwrap();
+        let shelf = initial.pointer_mut(
+            "/contents/tabbedSearchResultsRenderer/tabs/0/tabRenderer/content/sectionListRenderer/contents/0/musicShelfRenderer",
+        ).unwrap();
+        let sample = shelf["contents"][0].clone();
+        let page = |begin: usize| {
+            (begin..begin + 20)
+                .map(|index| {
+                    let mut item = sample.clone();
+                    item["musicResponsiveListItemRenderer"]["playlistItemData"]["videoId"] =
+                        json!(index.to_string());
+                    item
+                })
+                .collect::<Vec<_>>()
+        };
+        shelf["contents"] = json!(page(0));
+        shelf["continuations"] = json!([{ "nextContinuationData": { "continuation": "19" } }]);
+        let mut tracks = Vec::new();
+        let mut requests = 0;
+        collect_pages(
+            initial,
+            100,
+            &mut |page| {
+                tracks.extend(page);
+                true
+            },
+            |token| {
+                requests += 1;
+                let begin: usize = token.parse().unwrap();
+                let next = (begin + 19).to_string();
+                Ok(
+                    json!({ "continuationContents": { "musicShelfContinuation": {
+                        "contents": page(begin),
+                        "continuations": [{ "nextContinuationData": { "continuation": next } }]
+                    }}}),
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(requests, 5);
+        assert_eq!(tracks.len(), 100);
+        assert_eq!(tracks.last().unwrap().video_id, "99");
+    }
+
 }
