@@ -86,6 +86,16 @@ pub(super) enum AlbumViewState {
     },
 }
 
+#[derive(Clone)]
+pub(super) struct InfoPanel {
+    pub title: String,
+    pub lines: Vec<(String, String)>,
+    pub lyrics: Option<Result<String, String>>,
+    pub lyrics_loading: bool,
+    pub lyrics_track: Option<InnertubeTrack>,
+    pub offset: u16,
+}
+
 impl AlbumViewState {
     pub fn album(&self) -> &Album {
         match self {
@@ -408,7 +418,47 @@ pub(super) struct State {
     pub settings: Vec<(String, String)>,
     pub artist_profile: Option<ArtistProfileState>,
     pub album_view: Option<AlbumViewState>,
+    pub info_panel: Option<InfoPanel>,
     pub language: Language,
+}
+
+impl InfoPanel {
+    pub fn from_track(track: &InnertubeTrack, lang: super::i18n::Language) -> Self {
+        use super::i18n::tr;
+        let mut lines = vec![
+            (tr(lang, "Título", "Title").into(), track.title.clone()),
+            (
+                tr(lang, "Artistas", "Artists").into(),
+                if track.artists.is_empty() {
+                    "-".into()
+                } else {
+                    track.artists.join(", ")
+                },
+            ),
+        ];
+        if let Some(album) = &track.album {
+            lines.push((tr(lang, "Álbum", "Album").into(), album.clone()));
+        }
+        if let Some(secs) = track.duration_secs {
+            lines.push((
+                tr(lang, "Duración", "Duration").into(),
+                format!("{}:{:02}", secs / 60, secs % 60),
+            ));
+        }
+        lines.push((
+            tr(lang, "Video ID", "Video ID").into(),
+            track.video_id.clone(),
+        ));
+        lines.push((tr(lang, "URL", "URL").into(), track.url.clone()));
+        Self {
+            title: track.title.clone(),
+            lines,
+            lyrics: None,
+            lyrics_loading: false,
+            lyrics_track: Some(track.clone()),
+            offset: 0,
+        }
+    }
 }
 
 impl State {
@@ -433,6 +483,7 @@ impl State {
         self.delete_confirmation = None;
         self.artist_profile = None;
         self.album_view = None;
+        self.info_panel = None;
         if page == Page::Search {
             self.edit_search();
             return;

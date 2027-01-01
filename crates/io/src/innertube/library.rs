@@ -377,6 +377,93 @@ fn browse_endpoint(node: &Value) -> Option<(&str, Option<&str>)> {
     ))
 }
 
+impl Innertube {
+    pub fn lyrics(&self, video_id: &str) -> Result<Option<String>, DomainError> {
+        if !valid_id(video_id) {
+            return Err(error("identificador de canción inválido"));
+        }
+        let next = self.request(
+            "https://music.youtube.com/youtubei/v1/next?prettyPrint=false",
+            &json!({
+                "context": self.context(),
+                "videoId": video_id,
+                "isAudioOnly": true,
+            }),
+        )?;
+        let browse_id = named(&next, "browseEndpoint").into_iter().find_map(|ep| {
+            let (id, _) = browse_endpoint(ep)?;
+            id.starts_with("MPLY").then(|| id.to_owned())
+        });
+        let Some(browse_id) = browse_id else {
+            return Ok(None);
+        };
+        let page = self.browse(&browse_id, None)?;
+        // common locations
+        for key in ["musicDescriptionShelfRenderer", "descriptionShelfRenderer"] {
+            if let Some(node) = named(&page, key).first() {
+                if let Some(text) = text(&node["description"]) {
+                    let t = text.trim();
+                    if !t.is_empty() {
+                        return Ok(Some(t.to_owned()));
+                    }
+                }
+            }
+        }
+        // lyrics runs
+        for node in named(&page, "runs") {
+            // not ideal, skip
+            let _ = node;
+        }
+        // try extracting plain text from lyrics renderer
+        if let Some(node) = named(&page, "lyrics").first() {
+            if let Some(text) = node.as_str() {
+                let t = text.trim();
+                if !t.is_empty() {
+                    return Ok(Some(t.to_owned()));
+                }
+            }
+        }
+        // fallback: find any description-like long text
+        let mut out = String::new();
+        fn collect_text(v: &Value, out: &mut String) {
+            match v {
+                Value::Object(m) => {
+                    if let Some(t) = m
+                        .get("lyrics")
+                        .and_then(|x| x.get("runs"))
+                        .and_then(|x| x.as_array())
+                    {
+                        for run in t {
+                            if let Some(s) = run.get("text").and_then(|x| x.as_str()) {
+                                out.push_str(s);
+                            }
+                        }
+                    }
+                    for (k, val) in m {
+                        if k == "footer" || k == "trackingParams" {
+                            continue;
+                        }
+                        collect_text(val, out);
+                    }
+                }
+                Value::Array(a) => {
+                    for x in a {
+                        collect_text(x, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        collect_text(&page, &mut out);
+        let out = out.trim().to_string();
+        if out.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(out))
+        }
+    }
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128

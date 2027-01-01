@@ -61,6 +61,8 @@ pub(super) fn draw(
         draw_themes(frame, body, state.theme, index, &mut hits);
     } else if let Some(Overlay::Help(offset)) = state.overlay {
         draw_help(frame, body, state, offset);
+    } else if let Some(info) = &state.info_panel {
+        draw_info_panel(frame, body, state, info);
     } else if let Some(album) = &state.album_view {
         draw_album_view(frame, body, state, album, &mut hits);
     } else if let Some(profile) = &state.artist_profile {
@@ -200,10 +202,15 @@ pub(super) fn draw(
         )
     } else if state.download_draft.is_some() {
         state.tr("Enter aceptar · Esc cancelar", "Enter accept · Esc cancel")
+    } else if state.info_panel.is_some() {
+        state.tr(
+            "↑/↓ mover · y cargar letra · Esc volver",
+            "↑/↓ scroll · y load lyrics · Esc back",
+        )
     } else if state.album_view.is_some() {
-        state.tr("↑/↓ mover · Enter reproducir · a añadir · d descargar canción · D descargar álbum · Esc volver","↑/↓ move · Enter play · a queue · d download song · D download album · Esc back")
+        state.tr("↑/↓ mover · Enter reproducir · a añadir · d descargar canción · D descargar álbum · i info · Esc volver","↑/↓ move · Enter play · a queue · d download song · D download album · i info · Esc back")
     } else if state.artist_profile.is_some() {
-        state.tr("↑/↓ mover · Tab canciones/álbumes · Enter abrir/reproducir · d descargar · D todas · A discografía · Esc volver","↑/↓ move · Tab songs/albums · Enter open/play · d download · D all songs · A full discography · Esc back")
+        state.tr("↑/↓ mover · Tab canciones/álbumes · Enter abrir/reproducir · d descargar · D todas · A discografía · i info · Esc volver","↑/↓ move · Tab songs/albums · Enter open/play · d download · D all songs · A full discography · i info · Esc back")
     } else if state.showing_recommendations() {
         state.tr(
             "Enter reproducir · a añadir · o perfil · d descargar · r actualizar",
@@ -849,6 +856,56 @@ fn draw_buttons<'a>(
     );
 }
 
+fn draw_info_panel(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &State,
+    info: &super::state::InfoPanel,
+) {
+    let palette = state.palette();
+    let mut lines: Vec<Line> = Vec::new();
+    for (k, v) in &info.lines {
+        lines.push(Line::from(vec![
+            Span::styled(format!("{k}: "), Style::default().fg(palette.accent)),
+            Span::raw(safe_text(v)),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::styled(
+        state.tr("Letra", "Lyrics"),
+        Style::default()
+            .fg(palette.accent)
+            .add_modifier(Modifier::BOLD),
+    ));
+    if info.lyrics_loading {
+        lines.push(Line::from(state.tr("Cargando letra…", "Loading lyrics…")));
+    } else {
+        match &info.lyrics {
+            Some(Ok(text)) => {
+                for line in text.lines() {
+                    lines.push(Line::from(safe_text(line)));
+                }
+            }
+            Some(Err(err)) => lines.push(Line::from(safe_text(err))),
+            None => lines.push(Line::from(state.tr(
+                "Presioná y para cargar la letra (si está disponible).",
+                "Press y to load lyrics (if available).",
+            ))),
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .scroll((info.offset, 0))
+            .block(panel(
+                palette,
+                format!(" {} ", safe_text(&info.title)),
+                true,
+            )),
+        area,
+    );
+}
+
 fn draw_album_view(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -1166,7 +1223,10 @@ fn playback_line(
         )
     } else {
         match snapshot.status {
-            Status::Buffering => (tr(lang, "Cargando audio…", "Loading audio…"), palette.warning),
+            Status::Buffering => (
+                tr(lang, "Cargando audio…", "Loading audio…"),
+                palette.warning,
+            ),
             Status::Playing => (tr(lang, "Reproduciendo", "Playing"), palette.success),
             Status::Paused => (tr(lang, "En pausa", "Paused"), palette.warning),
             Status::Retrying => (tr(lang, "Reintentando…", "Retrying…"), palette.warning),

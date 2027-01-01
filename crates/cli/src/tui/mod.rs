@@ -244,6 +244,10 @@ async fn event_loop(
     let mut recommendations_job = None::<JoinHandle<Result<Vec<InnertubeTrack>, DomainError>>>;
     let mut cover_job: Option<JoinHandle<(String, Option<Cover>)>> = None;
     let mut autoplay_job: Option<(u64, JoinHandle<Vec<QueueEntry>>)> = None;
+    let mut lyrics_job: Option<(
+        String,
+        JoinHandle<(String, Result<Option<String>, DomainError>)>,
+    )> = None;
     let mut handled_autoplay = None;
     let mut album_job: Option<(
         String,
@@ -467,6 +471,31 @@ async fn event_loop(
                 }
                 Err(error) => {
                     state.message = ui_error(error).to_string();
+                    dirty = true;
+                }
+            }
+        }
+        if lyrics_job
+            .as_ref()
+            .is_some_and(|(_, handle)| handle.is_finished())
+        {
+            let (video_id, handle) = lyrics_job.take().unwrap();
+            let no_lyrics = state
+                .tr("No hay letra disponible.", "No lyrics available.")
+                .to_string();
+            if let Some(panel) = state.info_panel.as_mut() {
+                if panel
+                    .lyrics_track
+                    .as_ref()
+                    .is_some_and(|t| t.video_id == video_id)
+                {
+                    panel.lyrics_loading = false;
+                    panel.lyrics = Some(match handle.await {
+                        Ok((_, Ok(Some(text)))) => Ok(text),
+                        Ok((_, Ok(None))) => Err(no_lyrics),
+                        Ok((_, Err(e))) => Err(e.to_string()),
+                        Err(e) => Err(e.to_string()),
+                    });
                     dirty = true;
                 }
             }
@@ -925,6 +954,51 @@ async fn event_loop(
             }
             _ => {}
         }
+        if state.info_panel.is_some() {
+            match key.code {
+                KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('i') => {
+                    state.info_panel = None;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    if let Some(p) = state.info_panel.as_mut() {
+                        p.offset = p.offset.saturating_sub(1);
+                    }
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if let Some(p) = state.info_panel.as_mut() {
+                        p.offset = p.offset.saturating_add(1);
+                    }
+                }
+                KeyCode::Char('y') => {
+                    let no_lyrics = state
+                        .tr(
+                            "Letra no disponible para esta pista.",
+                            "Lyrics not available for this track.",
+                        )
+                        .to_string();
+                    if let Some(panel) = state.info_panel.as_mut() {
+                        if panel.lyrics.is_none() && !panel.lyrics_loading {
+                            if let Some(track) = panel.lyrics_track.clone() {
+                                panel.lyrics_loading = true;
+                                let video_id = track.video_id.clone();
+                                lyrics_job = Some((
+                                    video_id.clone(),
+                                    spawn_blocking(move || {
+                                        let res = nixomusic_io::innertube::Innertube::new()
+                                            .and_then(|c| c.lyrics(&video_id));
+                                        (video_id, res)
+                                    }),
+                                ));
+                            } else {
+                                panel.lyrics = Some(Err(no_lyrics));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
         if state.album_view.is_some() {
             if handle_album_key(&mut state, key.code, &mut job, &download_root, &audio) {
                 continue;
@@ -977,6 +1051,16 @@ async fn event_loop(
                         state.open_artist(artist);
                     } else {
                         state.message = "Esta canción no tiene un artista disponible.".into();
+                    }
+                }
+                KeyCode::Char('i') => {
+                    if let Some(track) = state
+                        .online_list()
+                        .and_then(Search::selected_track)
+                        .cloned()
+                    {
+                        state.info_panel =
+                            Some(state::InfoPanel::from_track(&track, state.language));
                     }
                 }
                 _ => {}
@@ -1520,6 +1604,17 @@ fn handle_album_key(
             }));
             true
         }
+        KeyCode::Char('i') => {
+            if let Some(AlbumViewState::Ready {
+                tracks, selected, ..
+            }) = state.album_view.as_ref()
+            {
+                if let Some(track) = tracks.get(*selected).cloned() {
+                    state.info_panel = Some(state::InfoPanel::from_track(&track, state.language));
+                }
+            }
+            true
+        }
         _ => false,
     }
 }
@@ -1673,6 +1768,23 @@ fn handle_artist_key(
                 let ids = crate::downloads::enqueue_songs(&mut index, &tracks)?;
                 Ok(ResultView::SongsQueued(ids.len(), index.list()?))
             }));
+            true
+        }
+        KeyCode::Char('i') => {
+            if let Some(ArtistProfileState::Ready {
+                profile,
+                pane,
+                song,
+                ..
+            }) = state.artist_profile.as_ref()
+            {
+                if *pane == ArtistPane::Songs {
+                    if let Some(track) = profile.songs.get(*song).cloned() {
+                        state.info_panel =
+                            Some(state::InfoPanel::from_track(&track, state.language));
+                    }
+                }
+            }
             true
         }
         _ => false,
