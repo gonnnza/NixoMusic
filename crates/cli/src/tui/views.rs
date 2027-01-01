@@ -400,6 +400,20 @@ fn draw_search(
     );
 }
 
+/// Relleno superior que centra verticalmente un bloque de `content_rows`
+/// filas dentro de un área de `height` filas. El espacio sobrante se reparte
+/// entre arriba y abajo; si no entra, no se añade relleno.
+fn cover_top_pad(height: u16, content_rows: u16) -> u16 {
+    height.saturating_sub(content_rows) / 2
+}
+
+/// Antepone `pad` líneas vacías para desplazar un bloque de portada.
+fn with_top_padding<'a>(pad: u16, lines: Vec<Line<'a>>) -> Vec<Line<'a>> {
+    let mut padded: Vec<Line<'a>> = (0..pad).map(|_| Line::from("")).collect();
+    padded.extend(lines);
+    padded
+}
+
 fn draw_cover(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -414,19 +428,9 @@ fn draw_cover(
     let png = cached
         .and_then(Option::as_ref)
         .and_then(|cover| cover.png.as_ref());
-    let inline = png
-        .filter(|_| native)
-        .map(|png| super::graphics::InlineCover {
-            area: Rect::new(
-                inner.x + inner.width.saturating_sub(side as u16) / 2,
-                inner.y,
-                side as u16,
-                side as u16 / 2,
-            ),
-            png: Arc::clone(png),
-        });
-    let mut lines = match cached {
-        Some(Some(_)) if inline.is_some() => vec![Line::default(); side / 2],
+    let native_png = png.filter(|_| native);
+    let art_lines = match cached {
+        Some(Some(_)) if native_png.is_some() => vec![Line::default(); side / 2],
         Some(Some(cover)) => (0..side)
             .step_by(2)
             .map(|y| {
@@ -444,9 +448,25 @@ fn draw_cover(
         None if track.thumbnail.is_some() => vec![Line::from("Cargando portada…")],
         _ => vec![Line::from("Sin portada disponible")],
     };
-    if let Some(album) = &track.album {
-        lines.push(Line::from(safe_text(album)));
-    }
+    let caption_lines = track
+        .album
+        .as_ref()
+        .map(|album| vec![Line::from(safe_text(album))])
+        .unwrap_or_default();
+    let content_rows = (art_lines.len() + caption_lines.len()) as u16;
+    let pad = cover_top_pad(inner.height, content_rows);
+    let art_y = inner.y.saturating_add(pad);
+    let inline = native_png.map(|png| super::graphics::InlineCover {
+        area: Rect::new(
+            inner.x + inner.width.saturating_sub(side as u16) / 2,
+            art_y,
+            side as u16,
+            side as u16 / 2,
+        ),
+        png: Arc::clone(png),
+    });
+    let mut lines = with_top_padding(pad, art_lines);
+    lines.extend(caption_lines);
     frame.render_widget(Paragraph::new(lines).centered().block(block), area);
     inline
 }
@@ -882,7 +902,6 @@ fn draw_info_panel(
         (None, inner)
     };
 
-    let mut cover_bottom = 0u16;
     if let Some(left) = left {
         let cover_url = info.thumbnail.as_deref();
         let cached = cover_url.and_then(|u| state.covers.get(u));
@@ -894,49 +913,47 @@ fn draw_info_panel(
             .min(COVER_SIDE);
         let side = cover_side - (cover_side % 2);
         let png = cached.and_then(Option::as_ref).and_then(|c| c.png.as_ref());
-        let inline = png
-            .filter(|_| state.native_covers)
-            .map(|png| super::graphics::InlineCover {
-                area: Rect::new(
-                    left.x + left.width.saturating_sub(side as u16) / 2,
-                    left.y,
-                    side as u16,
-                    side as u16 / 2,
-                ),
-                png: Arc::clone(png),
-            });
-        let mut lines = Vec::new();
-        match cached {
-            Some(Some(_)) if inline.is_some() => {
-                for _ in 0..(side / 2) {
-                    lines.push(Line::from(""));
-                }
+        let native_png = png.filter(|_| state.native_covers);
+        let art_lines = match cached {
+            Some(Some(_)) if native_png.is_some() => {
+                (0..(side / 2)).map(|_| Line::from("")).collect::<Vec<_>>()
             }
-            Some(Some(cover)) if side >= 8 => {
-                for y in (0..side).step_by(2) {
+            Some(Some(cover)) if side >= 8 => (0..side)
+                .step_by(2)
+                .map(|y| {
                     let mut spans = Vec::new();
                     for x in 0..side {
                         let top = cover_pixel(&cover.cells, side, x, y);
                         let bottom = cover_pixel(&cover.cells, side, x, y + 1);
                         spans.push(Span::styled("▀", Style::default().fg(top).bg(bottom)));
                     }
-                    lines.push(Line::from(spans));
-                }
-            }
-            Some(Some(_)) => lines.push(Line::from(state.tr("Portada", "Cover"))),
-            Some(None) => lines.push(Line::from(state.tr("Sin portada", "No cover"))),
-            None => lines.push(Line::from(if cover_url.is_some() {
+                    Line::from(spans)
+                })
+                .collect::<Vec<_>>(),
+            Some(Some(_)) => vec![Line::from(state.tr("Portada", "Cover"))],
+            Some(None) => vec![Line::from(state.tr("Sin portada", "No cover"))],
+            None => vec![Line::from(if cover_url.is_some() {
                 state.tr("Cargando portada…", "Loading cover…")
             } else {
                 state.tr("Sin portada", "No cover")
-            })),
-        }
-        let cover_h = lines.len() as u16;
+            })],
+        };
+        let pad = cover_top_pad(left.height, art_lines.len() as u16);
+        let art_y = left.y.saturating_add(pad);
+        let inline = native_png.map(|png| super::graphics::InlineCover {
+            area: Rect::new(
+                left.x + left.width.saturating_sub(side as u16) / 2,
+                art_y,
+                side as u16,
+                side as u16 / 2,
+            ),
+            png: Arc::clone(png),
+        });
+        let lines = with_top_padding(pad, art_lines);
         frame.render_widget(
             Paragraph::new(lines),
-            Rect::new(left.x, left.y, left.width, cover_h.min(left.height)),
+            Rect::new(left.x, left.y, left.width, left.height),
         );
-        cover_bottom = cover_h.min(left.height);
         hits.inline_cover = inline;
     }
 
@@ -1051,7 +1068,6 @@ fn draw_info_panel(
             )),
         body_area,
     );
-    let _ = cover_bottom;
 }
 
 fn draw_album_view(
@@ -1109,52 +1125,55 @@ fn draw_album_view(
                 .min(COVER_SIDE);
             let side = side - (side % 2);
             let png = cached.and_then(Option::as_ref).and_then(|c| c.png.as_ref());
-            let inline =
-                png.filter(|_| state.native_covers)
-                    .map(|png| super::graphics::InlineCover {
-                        area: Rect::new(
-                            inner.x + inner.width.saturating_sub(side as u16) / 2,
-                            inner.y,
-                            side as u16,
-                            side as u16 / 2,
-                        ),
-                        png: Arc::clone(png),
-                    });
-            let mut lines = Vec::new();
-            match cached {
-                Some(Some(_)) if inline.is_some() => {
-                    for _ in 0..(side / 2) {
-                        lines.push(Line::from(""));
-                    }
+            let native_png = png.filter(|_| state.native_covers);
+            let art_lines = match cached {
+                Some(Some(_)) if native_png.is_some() => {
+                    (0..(side / 2)).map(|_| Line::from("")).collect::<Vec<_>>()
                 }
-                Some(Some(cover)) => {
-                    if side >= 8 {
-                        for y in (0..side).step_by(2) {
-                            let mut spans = Vec::new();
-                            for x in 0..side {
-                                let top = cover_pixel(&cover.cells, side, x, y);
-                                let bottom = cover_pixel(&cover.cells, side, x, y + 1);
-                                spans.push(Span::styled("▀", Style::default().fg(top).bg(bottom)));
-                            }
-                            lines.push(Line::from(spans));
+                Some(Some(cover)) if side >= 8 => (0..side)
+                    .step_by(2)
+                    .map(|y| {
+                        let mut spans = Vec::new();
+                        for x in 0..side {
+                            let top = cover_pixel(&cover.cells, side, x, y);
+                            let bottom = cover_pixel(&cover.cells, side, x, y + 1);
+                            spans.push(Span::styled("▀", Style::default().fg(top).bg(bottom)));
                         }
-                    }
-                }
-                Some(None) => lines.push(Line::from(state.tr("Sin portada", "No cover"))),
-                None => lines.push(Line::from(if cover_url.is_some() {
+                        Line::from(spans)
+                    })
+                    .collect::<Vec<_>>(),
+                Some(Some(_)) => Vec::new(),
+                Some(None) => vec![Line::from(state.tr("Sin portada", "No cover"))],
+                None => vec![Line::from(if cover_url.is_some() {
                     state.tr("Cargando portada…", "Loading cover…")
                 } else {
                     state.tr("Sin portada", "No cover")
-                })),
-            }
-            lines.push(Line::from(Span::styled(
-                safe_text(&album.artist),
-                Style::default().fg(palette.muted),
-            )));
-            lines.push(Line::from(Span::styled(
-                format!("{} {}", tracks.len(), state.tr("canciones", "songs")),
-                Style::default().fg(palette.muted),
-            )));
+                })],
+            };
+            let caption_lines = vec![
+                Line::from(Span::styled(
+                    safe_text(&album.artist),
+                    Style::default().fg(palette.muted),
+                )),
+                Line::from(Span::styled(
+                    format!("{} {}", tracks.len(), state.tr("canciones", "songs")),
+                    Style::default().fg(palette.muted),
+                )),
+            ];
+            let content_rows = (art_lines.len() + caption_lines.len()) as u16;
+            let pad = cover_top_pad(inner.height, content_rows);
+            let art_y = inner.y.saturating_add(pad);
+            let inline = native_png.map(|png| super::graphics::InlineCover {
+                area: Rect::new(
+                    inner.x + inner.width.saturating_sub(side as u16) / 2,
+                    art_y,
+                    side as u16,
+                    side as u16 / 2,
+                ),
+                png: Arc::clone(png),
+            });
+            let mut lines = with_top_padding(pad, art_lines);
+            lines.extend(caption_lines);
             frame.render_widget(Paragraph::new(lines).block(block), left);
             hits.inline_cover = inline;
 
@@ -2061,6 +2080,137 @@ mod tests {
             .unwrap();
         assert_eq!(ink(&terminal), 0);
         assert!(mouse.hits.inline_cover.is_some());
+    }
+
+    #[test]
+    fn cover_top_padding_centers_content_and_keeps_odd_extra_at_bottom() {
+        assert_eq!(cover_top_pad(20, 12), 4);
+        assert_eq!(cover_top_pad(21, 12), 4);
+        assert_eq!(cover_top_pad(12, 12), 0);
+        assert_eq!(cover_top_pad(8, 12), 0);
+
+        let padded = with_top_padding(2, vec![Line::from("arte"), Line::from("texto")]);
+        assert_eq!(padded.len(), 4);
+        assert!(padded[0].spans.is_empty() && padded[1].spans.is_empty());
+        assert_eq!(padded[2].spans[0].content.as_ref(), "arte");
+        assert_eq!(padded[3].spans[0].content.as_ref(), "texto");
+    }
+
+    fn centered_cover_track(album: Option<&str>) -> InnertubeTrack {
+        InnertubeTrack {
+            video_id: "wU26xVT_vBU".into(),
+            title: "One More Time".into(),
+            artists: vec![],
+            artist_refs: vec![],
+            album: album.map(str::to_owned),
+            album_id: None,
+            duration_secs: None,
+            thumbnail: Some("https://i.ytimg.com/vi/wU26xVT_vBU/default.jpg".into()),
+            url: "https://music.youtube.com/watch?v=wU26xVT_vBU".into(),
+        }
+    }
+
+    fn centered_cover_state(track: &InnertubeTrack) -> State {
+        let url = track.thumbnail.clone().unwrap();
+        State {
+            covers: [(
+                url,
+                Some(Cover {
+                    cells: vec![[1, 2, 3]; COVER_SIDE * COVER_SIDE],
+                    png: Some(Arc::from([42u8])),
+                }),
+            )]
+            .into(),
+            ..State::default()
+        }
+    }
+
+    /// Primera y última fila del búfer que contienen arte de portada (`▀`).
+    fn cover_art_span(terminal: &Terminal<TestBackend>, width: u16) -> Option<(u16, u16)> {
+        let buffer = terminal.backend().buffer();
+        let width = usize::from(width);
+        let height = buffer.content.len() / width;
+        let mut first = None;
+        let mut last = None;
+        for y in 0..height {
+            let row_has_art = (0..width).any(|x| buffer.content[y * width + x].symbol() == "▀");
+            if row_has_art {
+                first.get_or_insert(y as u16);
+                last = Some(y as u16);
+            }
+        }
+        first.zip(last)
+    }
+
+    #[test]
+    fn search_cover_is_vertically_centered_with_its_caption() {
+        // A 100x30 el cuerpo mide 24 filas y el panel con borde deja 22 útiles.
+        let inner_top = 2u16;
+        let inner_height = 22u16;
+        let cases: [(Option<&str>, u16); 2] = [(None, 0), (Some("Discovery"), 1)];
+        for (album, caption_rows) in cases {
+            let track = centered_cover_track(album);
+            let mut state = centered_cover_state(&track);
+            state.search = Some(Search::Complete {
+                query: "Daft Punk".into(),
+                result: Ok(vec![track]),
+                selected: 0,
+                loading: false,
+            });
+            let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+            let mut hits = HitMap::default();
+            terminal
+                .draw(|frame| hits = draw(frame, &state, None))
+                .unwrap();
+
+            let (first, last) = cover_art_span(&terminal, 100).expect("la portada renderiza arte");
+            let art_rows = last - first + 1;
+            let pad = cover_top_pad(inner_height, art_rows + caption_rows);
+            assert_eq!(first, inner_top + pad, "album={album:?}");
+            let top_gap = first - inner_top;
+            let bottom_gap = inner_top + inner_height - (last + 1 + caption_rows);
+            assert!(
+                top_gap.abs_diff(bottom_gap) <= 1,
+                "la portada no quedó centrada: arriba {top_gap}, abajo {bottom_gap}"
+            );
+
+            // La imagen nativa se coloca exactamente sobre los renglones reservados.
+            state.native_covers = true;
+            terminal
+                .draw(|frame| hits = draw(frame, &state, None))
+                .unwrap();
+            let inline = hits.inline_cover.expect("imagen nativa de portada");
+            assert_eq!(inline.area.y, inner_top + pad);
+            assert_eq!(inline.area.height, art_rows);
+        }
+    }
+
+    #[test]
+    fn info_panel_cover_is_vertically_centered_in_left_column() {
+        let track = centered_cover_track(None);
+        let mut state = centered_cover_state(&track);
+        state.info_panel = Some(super::super::state::InfoPanel::from_track(
+            &track,
+            state.language,
+        ));
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut hits = HitMap::default();
+        terminal
+            .draw(|frame| hits = draw(frame, &state, None))
+            .unwrap();
+
+        let (first, last) = cover_art_span(&terminal, 100).expect("portada del detalle");
+        // Columna izquierda de 34: side 32 -> 16 filas de arte en 22 útiles.
+        assert_eq!((first, last), (5, 20));
+        assert_eq!(first - 2, 3);
+        assert_eq!(24 - (last + 1), 3);
+
+        state.native_covers = true;
+        terminal
+            .draw(|frame| hits = draw(frame, &state, None))
+            .unwrap();
+        let inline = hits.inline_cover.expect("imagen nativa del detalle");
+        assert_eq!((inline.area.y, inline.area.height), (5, 16));
     }
 
     #[test]
