@@ -99,7 +99,7 @@ Podés agrandar o achicar el panel de portada sin salir de la lista: hacé clic 
 
 En Linux, la TUI sincroniza el volumen y el silencio con la salida de audio predeterminada mediante PipeWire (`wpctl`) o PulseAudio (`pactl`). `+`, `-` y las teclas multimedia de volumen actúan sobre el sistema. Si ninguno está disponible, se usa el volumen interno del reproductor.
 
-En **Temas** (`5` o `t`), usá `↑`/`↓` para previsualizar **Catppuccin Mocha**, **Tokyo Night** o **Gruvbox Dark**. `Enter` guarda el tema para la próxima sesión. `Esc` cancela sin cambiarlo; también podés ir directamente a otra pestaña con `1`–`4` o haciendo clic en la barra superior.
+En **Temas** (`5` o `t`), usá `↑`/`↓` para recorrer y previsualizar los **103 temas disponibles**, como **Catppuccin Mocha**, **Tokyo Night**, **Gruvbox Dark**, **Nord**, **Dracula** o **Solarized**. `Enter` guarda el tema para la próxima sesión. `Esc` cancela sin cambiarlo; también podés ir directamente a otra pestaña con `1`–`4` o haciendo clic en la barra superior.
 
 ### Opciones de línea de comandos
 
