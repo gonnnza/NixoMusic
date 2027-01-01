@@ -1,5 +1,6 @@
 mod audio;
 mod autoplay;
+mod graphics;
 mod mouse;
 mod recommendations;
 mod state;
@@ -171,8 +172,10 @@ async fn event_loop(
     theme: Theme,
 ) -> Result<(), DomainError> {
     let download_root = data_root.join("downloads");
+    let mut graphics = graphics::Graphics::detect();
     let mut state = State {
         theme,
+        native_covers: graphics.is_some(),
         message: "Cargando catálogo…".into(),
         settings: vec![
             ("Catálogo".into(), db.path().display().to_string()),
@@ -346,8 +349,9 @@ async fn event_loop(
             && !state.covers.contains_key(url)
         {
             let url = url.clone();
+            let native = state.native_covers;
             cover_job = Some(spawn_blocking(move || {
-                let cover = load_cover(&url);
+                let cover = load_cover(&url, native);
                 (url, cover)
             }));
         }
@@ -381,6 +385,11 @@ async fn event_loop(
             {
                 break Err(ui_error(error));
             }
+            if let Some(graphics) = &mut graphics
+                && let Err(error) = graphics.sync(mouse.hits.inline_cover.as_ref())
+            {
+                break Err(ui_error(error));
+            }
             dirty = false;
         }
         let event = tokio::select! {
@@ -411,7 +420,8 @@ async fn event_loop(
             completed = async { cover_job.as_mut().unwrap().await }, if cover_job.is_some() => {
                 cover_job = None;
                 if let Ok((url, cover)) = completed {
-                    if state.covers.len() >= 64
+                    let limit = if state.native_covers { 12 } else { 64 };
+                    if state.covers.len() >= limit
                         && let Some(old) = state.covers.keys().next().cloned()
                     {
                         state.covers.remove(&old);
@@ -500,6 +510,11 @@ async fn event_loop(
             },
             Ok(Event::Resize(..)) => {
                 mouse.clear_click();
+                if let Some(graphics) = &mut graphics
+                    && let Err(error) = graphics.clear()
+                {
+                    break Err(ui_error(error));
+                }
                 dirty = true;
                 continue;
             }

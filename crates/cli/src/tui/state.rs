@@ -199,6 +199,7 @@ pub(super) struct State {
     pub recommendations: Option<Search>,
     pub refresh_recommendations: bool,
     pub covers: HashMap<String, Option<Cover>>,
+    pub native_covers: bool,
     pub cover_size: CoverSize,
     pub download_confirmation: Option<InnertubeTrack>,
     pub delete_confirmation: Option<(i64, String)>,

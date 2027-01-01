@@ -8,6 +8,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, BorderType, Gauge, List, ListItem, ListState, Paragraph, Wrap},
 };
+use std::sync::Arc;
 
 use super::{
     mouse::{CoverAxis, HitMap, ListId},
@@ -286,14 +287,14 @@ fn draw_search(
                             .thumbnail
                             .as_ref()
                             .and_then(|url| state.covers.get(url));
-                        draw_cover(
+                        hits.inline_cover = draw_cover(
                             frame,
                             preview,
                             palette,
                             track,
                             cover,
                             usize::from(side),
-                            " Portada · rueda ".into(),
+                            state.native_covers,
                         );
                         let (grip, symbol) = match axis {
                             CoverAxis::Width => (
@@ -345,18 +346,34 @@ fn draw_cover(
     track: &InnertubeTrack,
     cached: Option<&Option<Cover>>,
     side: usize,
-    title: String,
-) {
-    let block = panel(palette, title, false);
+    native: bool,
+) -> Option<super::graphics::InlineCover> {
+    let block = panel(palette, " Portada · rueda ".into(), false);
+    let inner = block.inner(area);
+    let png = cached
+        .and_then(Option::as_ref)
+        .and_then(|cover| cover.png.as_ref());
+    let inline = png
+        .filter(|_| native)
+        .map(|png| super::graphics::InlineCover {
+            area: Rect::new(
+                inner.x + inner.width.saturating_sub(side as u16) / 2,
+                inner.y,
+                side as u16,
+                side as u16 / 2,
+            ),
+            png: Arc::clone(png),
+        });
     let mut lines = match cached {
+        Some(Some(_)) if inline.is_some() => vec![Line::default(); side / 2],
         Some(Some(cover)) => (0..side)
             .step_by(2)
             .map(|y| {
                 Line::from(
                     (0..side)
                         .map(|x| {
-                            let top = cover_pixel(cover, side, x, y);
-                            let bottom = cover_pixel(cover, side, x, y + 1);
+                            let top = cover_pixel(&cover.cells, side, x, y);
+                            let bottom = cover_pixel(&cover.cells, side, x, y + 1);
                             Span::styled("▀", Style::default().fg(top).bg(bottom))
                         })
                         .collect::<Vec<_>>(),
@@ -370,14 +387,15 @@ fn draw_cover(
         lines.push(Line::from(safe_text(album)));
     }
     frame.render_widget(Paragraph::new(lines).centered().block(block), area);
+    inline
 }
 
-fn cover_pixel(cover: &Cover, side: usize, x: usize, y: usize) -> Color {
+fn cover_pixel(cells: &[[u8; 3]], side: usize, x: usize, y: usize) -> Color {
     let [mut r, mut g, mut b] = [0u32; 3];
     let mut count = 0;
     for sy in y * COVER_SIDE / side..(y + 1) * COVER_SIDE / side {
         for sx in x * COVER_SIDE / side..(x + 1) * COVER_SIDE / side {
-            let [red, green, blue] = cover[sy * COVER_SIDE + sx];
+            let [red, green, blue] = cells[sy * COVER_SIDE + sx];
             r += u32::from(red);
             g += u32::from(green);
             b += u32::from(blue);
@@ -1298,7 +1316,14 @@ mod tests {
                 selected: 0,
                 loading: false,
             }),
-            covers: [(url, Some(vec![[1, 2, 3]; COVER_SIDE * COVER_SIDE]))].into(),
+            covers: [(
+                url,
+                Some(Cover {
+                    cells: vec![[1, 2, 3]; COVER_SIDE * COVER_SIDE],
+                    png: Some(Arc::from([42u8])),
+                }),
+            )]
+            .into(),
             ..State::default()
         };
         let mut mouse = Mouse::default();
@@ -1401,6 +1426,13 @@ mod tests {
             .unwrap();
         assert!(ink(&terminal) < dragged);
         assert!(state.overlay.is_none());
+
+        state.native_covers = true;
+        terminal
+            .draw(|frame| mouse.hits = draw(frame, &state, None))
+            .unwrap();
+        assert_eq!(ink(&terminal), 0);
+        assert!(mouse.hits.inline_cover.is_some());
     }
 
     #[test]

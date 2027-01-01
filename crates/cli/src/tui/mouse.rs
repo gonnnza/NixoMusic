@@ -116,6 +116,7 @@ pub(super) struct HitMap {
     buttons: Vec<(Rect, KeyCode)>,
     lists: Vec<ListRegion>,
     cover: Option<CoverRegion>,
+    pub inline_cover: Option<super::graphics::InlineCover>,
 }
 
 impl HitMap {

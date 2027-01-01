@@ -14,6 +14,7 @@ path = "src/main.rs"
 innertube = ["nixomusic-io/innertube"]
 
 [dependencies]
+base64 = "0.22.1"
 nixomusic-core.workspace = true
 nixomusic-catalog.workspace = true
 nixomusic-io = { workspace = true, features = ["playback", "online-metadata", "downloads", "plugins", "ytdlp", "innertube"] }

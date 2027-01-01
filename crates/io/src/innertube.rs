@@ -7,6 +7,7 @@
 use std::{
     collections::HashSet,
     io::{Cursor, Read},
+    sync::Arc,
     time::Duration,
 };
 
@@ -29,17 +30,25 @@ const SONGS_FILTER: &str = "EgWKAQIIAWoKEAkQChAFEAMQBA%3D%3D";
 const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0";
 
 pub const COVER_SIDE: usize = 192;
-pub type Cover = Vec<[u8; 3]>;
-const MAX_COVER_BYTES: u64 = 512 * 1024;
+pub struct Cover {
+    pub cells: Vec<[u8; 3]>,
+    pub png: Option<Arc<[u8]>>,
+}
+const MAX_COVER_BYTES: u64 = 1024 * 1024;
+const NATIVE_COVER_SIDE: u32 = 768;
 
 /// Prioriza una imagen de mayor resolución y conserva la miniatura como respaldo.
-pub fn load_cover(raw: &str) -> Option<Cover> {
-    Some(terminal_cover(load_cover_image(raw)?))
+pub fn load_cover(raw: &str, native: bool) -> Option<Cover> {
+    let image = load_cover_image(raw, native)?;
+    Some(Cover {
+        cells: terminal_cover(&image),
+        png: native.then(|| native_cover(&image)).flatten(),
+    })
 }
 
 /// Portada para etiquetas de audio, sin la reducción a píxeles de la TUI.
 pub fn load_cover_jpeg(raw: &str) -> Option<Vec<u8>> {
-    let image = load_cover_image(raw)?;
+    let image = load_cover_image(raw, false)?;
     let image = if image.width().max(image.height()) > 512 {
         image.resize(512, 512, image::imageops::FilterType::Lanczos3)
     } else {
@@ -52,7 +61,7 @@ pub fn load_cover_jpeg(raw: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn load_cover_image(raw: &str) -> Option<image::DynamicImage> {
+fn load_cover_image(raw: &str, native: bool) -> Option<image::DynamicImage> {
     let url = cover_url(raw)?;
     let client = Client::builder()
         .https_only(true)
@@ -60,8 +69,15 @@ fn load_cover_image(raw: &str) -> Option<image::DynamicImage> {
         .timeout(Duration::from_secs(4))
         .build()
         .ok()?;
-    larger_cover_url(&url)
-        .and_then(|larger| fetch_cover(&client, larger))
+    let preferred = native
+        .then(|| larger_cover_url(&url, NATIVE_COVER_SIDE))
+        .flatten();
+    let standard = larger_cover_url(&url, 512);
+    preferred
+        .iter()
+        .cloned()
+        .chain(standard.filter(|standard| preferred.as_ref() != Some(standard)))
+        .find_map(|larger| fetch_cover(&client, larger))
         .or_else(|| fetch_cover(&client, url))
 }
 
@@ -85,7 +101,7 @@ fn fetch_cover(client: &Client, url: Url) -> Option<image::DynamicImage> {
     decode_cover_image(&bytes)
 }
 
-fn larger_cover_url(url: &Url) -> Option<Url> {
+fn larger_cover_url(url: &Url, target: u32) -> Option<Url> {
     let path = url.path();
     let mut larger = url.clone();
     match url.host_str()? {
@@ -94,10 +110,10 @@ fn larger_cover_url(url: &Url) -> Option<Url> {
             let mut parts = options.split('-');
             let width = parts.next()?.strip_prefix('w')?.parse::<u32>().ok()?;
             let height = parts.next()?.strip_prefix('h')?.parse::<u32>().ok()?;
-            if width.min(height) >= 512 {
+            if width.min(height) >= target {
                 return None;
             }
-            larger.set_path(&format!("{resource}=w512-h512-l90-rj"));
+            larger.set_path(&format!("{resource}=w{target}-h{target}-l90-rj"));
         }
         "i.ytimg.com" => {
             let (video, file) = path.strip_prefix("/vi/")?.split_once('/')?;
@@ -105,11 +121,17 @@ fn larger_cover_url(url: &Url) -> Option<Url> {
                 || !video
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-                || !matches!(file, "default.jpg" | "mqdefault.jpg")
             {
                 return None;
             }
-            larger.set_path(&format!("/vi/{video}/hqdefault.jpg"));
+            let thumbnail = match (target > 512, file) {
+                (true, "default.jpg" | "mqdefault.jpg" | "hqdefault.jpg" | "sddefault.jpg") => {
+                    "maxresdefault.jpg"
+                }
+                (false, "default.jpg" | "mqdefault.jpg") => "hqdefault.jpg",
+                _ => return None,
+            };
+            larger.set_path(&format!("/vi/{video}/{thumbnail}"));
             larger.set_query(None);
         }
         _ => return None,
@@ -147,13 +169,28 @@ fn decode_cover_image(bytes: &[u8]) -> Option<image::DynamicImage> {
     reader.decode().ok()
 }
 
-fn terminal_cover(image: image::DynamicImage) -> Cover {
+fn terminal_cover(image: &image::DynamicImage) -> Vec<[u8; 3]> {
     let scaled = image.resize_to_fill(
         COVER_SIDE as u32,
         COVER_SIDE as u32,
         image::imageops::FilterType::Lanczos3,
     );
     scaled.into_rgb8().pixels().map(|pixel| pixel.0).collect()
+}
+
+fn native_cover(image: &image::DynamicImage) -> Option<Arc<[u8]>> {
+    use image::ImageEncoder;
+
+    // Recorte centrado sin escalar por encima de la resolución de origen.
+    let side = image.width().min(image.height()).min(NATIVE_COVER_SIDE);
+    let square = image
+        .resize_to_fill(side, side, image::imageops::FilterType::Lanczos3)
+        .into_rgb8();
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(square.as_raw(), side, side, image::ExtendedColorType::Rgb8)
+        .ok()?;
+    Some(Arc::from(png))
 }
 
 fn error(message: &'static str) -> DomainError {
@@ -564,18 +601,30 @@ mod tests {
     fn prefers_larger_cover_variants_on_the_known_cdns() {
         let album = cover_url("https://yt3.googleusercontent.com/album=w120-h120-l90-rj").unwrap();
         assert_eq!(
-            larger_cover_url(&album).unwrap().as_str(),
+            larger_cover_url(&album, 512).unwrap().as_str(),
             "https://yt3.googleusercontent.com/album=w512-h512-l90-rj"
         );
         let video = cover_url("https://i.ytimg.com/vi/wU26xVT_vBU/default.jpg?sqp=small").unwrap();
         assert_eq!(
-            larger_cover_url(&video).unwrap().as_str(),
+            larger_cover_url(&video, 512).unwrap().as_str(),
             "https://i.ytimg.com/vi/wU26xVT_vBU/hqdefault.jpg"
         );
         let high_res = cover_url("https://lh3.googleusercontent.com/album=w640-h640").unwrap();
-        assert!(larger_cover_url(&high_res).is_none());
+        assert!(larger_cover_url(&high_res, 512).is_none());
         let unknown_format = cover_url("https://lh3.googleusercontent.com/album=foo").unwrap();
-        assert!(larger_cover_url(&unknown_format).is_none());
+        assert!(larger_cover_url(&unknown_format, 512).is_none());
+        assert!(
+            larger_cover_url(&album, NATIVE_COVER_SIDE)
+                .unwrap()
+                .path()
+                .ends_with("w768-h768-l90-rj")
+        );
+        assert!(
+            larger_cover_url(&video, NATIVE_COVER_SIDE)
+                .unwrap()
+                .path()
+                .ends_with("/maxresdefault.jpg")
+        );
     }
 
     #[test]
@@ -630,9 +679,19 @@ mod tests {
         image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(16, 12, image::Rgb([8, 9, 10])))
             .write_to(&mut bytes, image::ImageFormat::Png)
             .unwrap();
-        let cover = terminal_cover(decode_cover_image(bytes.get_ref()).unwrap());
+        let cover = terminal_cover(&decode_cover_image(bytes.get_ref()).unwrap());
         assert_eq!(cover.len(), COVER_SIDE * COVER_SIDE);
         assert!(cover.iter().all(|pixel| *pixel == [8, 9, 10]));
         assert!(decode_cover_image(b"not an image").is_none());
+    }
+
+    #[test]
+    fn native_cover_keeps_more_detail_without_upscaling_small_images() {
+        for (input, output) in [(1280, 768), (256, 256)] {
+            let image = image::DynamicImage::new_rgb8(input, input);
+            let png = native_cover(&image).unwrap();
+            let decoded = decode_cover_image(&png).unwrap();
+            assert_eq!((decoded.width(), decoded.height()), (output, output));
+        }
     }
 }

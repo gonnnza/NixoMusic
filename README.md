@@ -42,6 +42,8 @@ El escaneo indexa archivos sin modificar su contenido. En la TUI, **4. Ajustes �
 
 En las listas, un clic selecciona y la rueda desplaza. En Buscar y Recomendadas, `Enter`, `p` o un doble clic reproducen; `a` añade a la cola. El audio en línea se reproduce en streaming sin guardar una copia permanente. La portada se ajusta sin salir de la lista: clic para alternar el tamaño, rueda sobre la imagen para graduarlo o arrastre del borde divisorio.
 
+En **Kitty y Ghostty**, las portadas de Buscar y Recomendadas se dibujan como imágenes, hasta 768 px de lado si la fuente tiene suficiente resolución. En otras terminales, o dentro de tmux y Screen, se muestran con bloques de color. `NIXOMUSIC_COVER_GRAPHICS=0` permite usar esa vista de respaldo también en terminales compatibles.
+
 Los controles multimedia son `F5` anterior, `F6` detener, `F7` pausar o reanudar y `F8` siguiente. También funcionan `N`, `X`, `Espacio` y `n`, respectivamente. `F9`–`F12` siguen disponibles y `?` muestra los atajos. Las teclas multimedia físicas funcionan si la terminal transmite sus eventos. En Linux, `+` y `-` ajustan la salida predeterminada con PipeWire (`wpctl`) o PulseAudio (`pactl`); si no hay un mezclador compatible, ajustan el volumen interno.
 
 ### Modos de reproducción
