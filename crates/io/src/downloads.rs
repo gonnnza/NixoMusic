@@ -42,18 +42,24 @@ pub fn validate_source(raw: &str) -> Result<Url, DomainError> {
     Ok(url)
 }
 
+pub fn safe_name_char(ch: char) -> bool {
+    !ch.is_control()
+        && !matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+            | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 pub fn validate_name(name: &str) -> Result<(), DomainError> {
     let extension = Path::new(name).extension().and_then(|x| x.to_str());
     let safe = !name.is_empty()
-        && name.len() <= 100
+        && name.len() <= 180
+        && name.trim() == name
         && !name.starts_with('.')
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'));
+        && name.chars().all(safe_name_char);
     let reserved_windows = matches!(
         name.split('.')
             .next()
             .unwrap_or_default()
+            .trim_end()
             .to_ascii_uppercase()
             .as_str(),
         "CON"
@@ -69,6 +75,9 @@ pub fn validate_name(name: &str) -> Result<(), DomainError> {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "COM¹"
+            | "COM²"
+            | "COM³"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -78,6 +87,9 @@ pub fn validate_name(name: &str) -> Result<(), DomainError> {
             | "LPT7"
             | "LPT8"
             | "LPT9"
+            | "LPT¹"
+            | "LPT²"
+            | "LPT³"
     );
     if !safe || reserved_windows || !extension.is_some_and(|ext| FORMATS.contains(&ext)) {
         return Err(config(
@@ -350,13 +362,17 @@ mod tests {
         for name in [
             "../track.mp3",
             "folder/track.mp3",
+            "folder\\track.mp3",
+            "track:stream.mp3",
             "NUL.mp3",
+            "COM¹ .mp3",
             "html.txt",
             ".hidden.flac",
         ] {
             assert!(validate_name(name).is_err());
         }
         assert!(validate_name("mi-track_2.flac").is_ok());
+        assert!(validate_name("Intérprete - Canción.mp3").is_ok());
         assert!(validate_source("https://example.org/track.flac").is_ok());
         for url in [
             "https://a:b@example.org/a.flac",
