@@ -38,10 +38,6 @@ impl AudioWorker {
                 let mut system_volume = SystemVolume::new();
                 loop {
                     system_volume.refresh();
-                    if system_volume.current().is_some() && session.snapshot().volume != 100 {
-                        // La salida ya se atenúa en el mezclador del sistema.
-                        session.control(Control::Volume(100));
-                    }
                     snapshots.send_if_modified(|previous| {
                         let current = system_volume.current();
                         if previous.playback == *session.snapshot()
@@ -55,9 +51,7 @@ impl AudioWorker {
                     });
                     match rx.recv_timeout(Duration::from_millis(150)) {
                         Ok(Message::Control(command)) => {
-                            if !system_volume.control(&command) {
-                                session.control(command);
-                            }
+                            session.control(command);
                         }
                         Ok(Message::Quit) | Err(RecvTimeoutError::Disconnected) => break,
                         Err(RecvTimeoutError::Timeout) => {}

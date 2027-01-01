@@ -1043,16 +1043,8 @@ fn playback_line(
             safe_text(&entry.title)
         )
     });
-    let (volume, muted, label) = system_volume.map_or(
-        (u32::from(snapshot.volume), snapshot.volume == 0, "Vol"),
-        |system| {
-            (
-                system.percent,
-                system.muted || system.percent == 0,
-                "Sistema",
-            )
-        },
-    );
+    let volume = u32::from(snapshot.volume);
+    let muted = snapshot.volume == 0;
     let mute_label = if muted { " (silenciado)" } else { "" };
     let mode = snapshot.mode.label();
     let shuffle = if snapshot.shuffle { " · Azar" } else { "" };
@@ -1062,7 +1054,7 @@ fn playback_line(
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
         Span::raw(format!(
-            " · {label} {volume}%{mute_label} · {mode}{shuffle}{track_summary}"
+            " · Vol {volume}%{mute_label} · {mode}{shuffle}{track_summary}"
         )),
     ])
 }
@@ -1398,26 +1390,25 @@ mod tests {
     }
 
     #[test]
-    fn playback_bar_prefers_system_volume_and_displays_external_mute() {
-        let state = State::default();
-        let system = super::super::system_volume::Volume {
-            percent: 125,
-            muted: true,
-        };
-        let line = playback_line(&state.playback, Some(system), state.palette());
+    fn playback_bar_shows_app_volume() {
+        let mut state = State::default();
+        state.playback.volume = 75;
+        let line = playback_line(&state.playback, None, state.palette());
         let text = line
             .spans
             .iter()
             .map(|span| span.content.as_ref())
             .collect::<String>();
-        assert_eq!(text, " Detenido · Sistema 125% (silenciado) · Lista");
-        let fallback = playback_line(&state.playback, None, state.palette());
-        assert!(
-            fallback
-                .spans
-                .iter()
-                .any(|span| span.content.contains("Vol 75%"))
-        );
+        assert_eq!(text, " Detenido · Vol 75% · Lista");
+
+        state.playback.volume = 0;
+        let muted = playback_line(&state.playback, None, state.palette());
+        let muted_text = muted
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert_eq!(muted_text, " Detenido · Vol 0% (silenciado) · Lista");
     }
 
     #[test]
