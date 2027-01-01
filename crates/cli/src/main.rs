@@ -35,7 +35,12 @@ async fn main() -> std::process::ExitCode {
     let result = if let Some(Commands::Play { path }) = &cli.command {
         let entry = nixomusic_core::queue::QueueEntry {
             path: path.clone(),
-            title: Path::new(path).file_stem().unwrap_or_default().to_string_lossy().to_string(),
+            title: Path::new(path)
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string(),
+            artists: Vec::new(),
             duration_secs: 180, // default
             is_streaming: false,
         };
@@ -186,7 +191,8 @@ fn dispatch(cli: &Cli) -> Result<i32, DomainError> {
 
                     sort,
                 } => {
-                    let filter = TrackFilter { offset: Some(0),
+                    let filter = TrackFilter {
+                        offset: Some(0),
                         artist: artist.clone(),
                         album: album.clone(),
                         title: title.clone(),

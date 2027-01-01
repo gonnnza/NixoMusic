@@ -44,6 +44,12 @@ En las listas, un clic selecciona y la rueda desplaza. En Buscar y Recomendadas,
 
 Los controles multimedia son `F5` anterior, `F6` detener, `F7` pausar o reanudar y `F8` siguiente. También funcionan `N`, `X`, `Espacio` y `n`, respectivamente. `F9`–`F12` siguen disponibles y `?` muestra los atajos. Las teclas multimedia físicas funcionan si la terminal transmite sus eventos. En Linux, `+` y `-` ajustan la salida predeterminada con PipeWire (`wpctl`) o PulseAudio (`pactl`); si no hay un mezclador compatible, ajustan el volumen interno.
 
+### Modos de reproducción
+
+Pulsa `m` o el botón **Modo** para cambiar entre **Una canción** (se detiene al terminar), **Lista** (sigue en orden) y **Continua** (añade canciones relacionadas al terminar la lista, si encuentra más). `z` o **Azar** mezcla el orden de la lista sin volver a elegir una entrada ya recorrida. Comprueba el modo y el estado del azar en el reproductor.
+
+En Lista y Continua, iniciar una pista desde la biblioteca, los resultados o Descargas carga esa lista en la cola de la sesión, comenzando en la selección. Para reproducir una cola armada manualmente con `a`, ábrela con `F4`. La continuación de pistas locales utiliza el catálogo, sin consultar servicios en línea.
+
 ## Descargas
 
 Descarga únicamente desde fuentes autorizadas. En un resultado de Buscar o Recomendadas, `d` abre la confirmación. El audio se guarda como `Artista - Canción.mp3` y, si hay portada, se incrusta y también se guarda como `Artista - Canción.jpg`. Cada descarga tiene su propia carpeta.

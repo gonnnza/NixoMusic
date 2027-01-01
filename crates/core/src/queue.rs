@@ -4,6 +4,7 @@ use std::path::PathBuf;
 pub struct QueueEntry {
     pub path: PathBuf,
     pub title: String,
+    pub artists: Vec<String>,
     pub duration_secs: u32,
     /// Si es true, la ruta es una URL de streaming (YouTube Music / InnerTube)
     /// Si es false, la ruta es un archivo local
@@ -18,6 +19,11 @@ pub struct PlaybackQueue {
 }
 
 impl PlaybackQueue {
+    pub fn replace(&mut self, entries: Vec<QueueEntry>) {
+        self.entries = entries;
+        self.current = None;
+    }
+
     pub fn entries(&self) -> &[QueueEntry] {
         &self.entries
     }
@@ -71,6 +77,7 @@ mod tests {
         QueueEntry {
             path: format!("{title}.wav").into(),
             title: title.into(),
+            artists: vec![],
             duration_secs: 2,
             is_streaming: false,
         }

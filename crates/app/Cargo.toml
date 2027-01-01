@@ -10,4 +10,5 @@ repository.workspace = true
 nixomusic-core.workspace = true
 nixomusic-catalog.workspace = true
 nixomusic-io.workspace = true
+rand.workspace = true
 serde.workspace = true

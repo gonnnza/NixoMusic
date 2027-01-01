@@ -432,6 +432,10 @@ pub(super) const HELP_ROWS: &[(&str, &str)] = &[
     ("5 / t · b en Ajustes", "Temas · Biblioteca local"),
     ("F7 / F9 / Espacio", "Pausar o reanudar"),
     (
+        "m · z",
+        "Modo de reproducción · Activar o desactivar el aleatorio",
+    ),
+    (
         "F5 · F6 · F8",
         "Anterior · Detener · Siguiente (también Fn si la terminal lo recibe)",
     ),
@@ -596,8 +600,16 @@ fn draw_actions(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut Hit
         "Continuar"
     };
     let queue = format!("Cola ({})", state.playback.queue.len());
+    let mode = format!("Modo: {}", state.playback.mode.label());
+    let shuffle = if state.playback.shuffle {
+        "Azar: sí"
+    } else {
+        "Azar: no"
+    };
     let shared = [
         (toggle, KeyCode::F(7)),
+        (mode.as_str(), KeyCode::Char('m')),
+        (shuffle, KeyCode::Char('z')),
         (queue.as_str(), KeyCode::F(4)),
         ("Temas", KeyCode::Char('5')),
         ("Anterior", KeyCode::F(5)),
@@ -733,12 +745,16 @@ fn playback_line(
     system_volume: Option<super::system_volume::Volume>,
     palette: Palette,
 ) -> Line<'static> {
-    let (status, color) = match snapshot.status {
-        Status::Buffering => ("Cargando audio…", palette.warning),
-        Status::Playing => ("Reproduciendo", palette.success),
-        Status::Paused => ("En pausa", palette.warning),
-        Status::Stopped => ("Detenido", palette.muted),
-        Status::Failed => ("Error de audio", palette.error),
+    let (status, color) = if snapshot.autoplay_request.is_some() {
+        ("Buscando más música…", palette.warning)
+    } else {
+        match snapshot.status {
+            Status::Buffering => ("Cargando audio…", palette.warning),
+            Status::Playing => ("Reproduciendo", palette.success),
+            Status::Paused => ("En pausa", palette.warning),
+            Status::Stopped => ("Detenido", palette.muted),
+            Status::Failed => ("Error de audio", palette.error),
+        }
     };
     let track = snapshot.current.and_then(|index| snapshot.queue.get(index));
     let track_summary = track.map_or_else(String::new, |entry| {
@@ -764,12 +780,16 @@ fn playback_line(
         },
     );
     let mute_label = if muted { " (silenciado)" } else { "" };
+    let mode = snapshot.mode.label();
+    let shuffle = if snapshot.shuffle { " · Azar" } else { "" };
     Line::from(vec![
         Span::styled(
             format!(" {status}"),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
-        Span::raw(format!(" · {label} {volume}%{mute_label}{track_summary}")),
+        Span::raw(format!(
+            " · {label} {volume}%{mute_label} · {mode}{shuffle}{track_summary}"
+        )),
     ])
 }
 
@@ -1081,7 +1101,7 @@ mod tests {
             thumbnail: None,
             url: "https://music.youtube.com/watch?v=wU26xVT_vBU".into(),
         }]));
-        let mut terminal = Terminal::new(TestBackend::new(120, 1)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(160, 1)).unwrap();
         terminal
             .draw(|frame| {
                 let area = frame.area();
@@ -1097,7 +1117,7 @@ mod tests {
             .collect();
         assert_eq!(
             row.trim(),
-            "Reproducir   Añadir   Descargar   Continuar   Cola (0)   Temas   Anterior   Siguiente   Detener   Ayuda"
+            "Reproducir   Añadir   Descargar   Continuar   Modo: Lista   Azar: no   Cola (0)   Temas   Anterior   Siguiente   Detener   Ayuda"
         );
     }
 
@@ -1114,7 +1134,7 @@ mod tests {
             .iter()
             .map(|span| span.content.as_ref())
             .collect::<String>();
-        assert_eq!(text, " Detenido · Sistema 125% (silenciado)");
+        assert_eq!(text, " Detenido · Sistema 125% (silenciado) · Lista");
         let fallback = playback_line(&state.playback, None, state.palette());
         assert!(
             fallback

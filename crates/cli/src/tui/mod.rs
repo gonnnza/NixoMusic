@@ -1,4 +1,5 @@
 mod audio;
+mod autoplay;
 mod mouse;
 mod recommendations;
 mod state;
@@ -47,7 +48,7 @@ use nixomusic_io::{
 use ratatui::{Terminal, backend::CrosstermBackend};
 use tokio::task::{JoinHandle, spawn_blocking};
 
-use state::{Browse, DownloadDraft, Overlay, Page, Search, State};
+use state::{Browse, DownloadDraft, Overlay, Page, Search, State, local_entry, online_entry};
 use theme::Theme;
 
 pub(crate) fn should_launch(stdin: bool, stdout: bool, no_color: Option<&OsStr>) -> bool {
@@ -227,6 +228,8 @@ async fn event_loop(
     let mut search_job: Option<tokio::sync::mpsc::UnboundedReceiver<SearchUpdate>> = None;
     let mut recommendations_job = None::<JoinHandle<Result<Vec<InnertubeTrack>, DomainError>>>;
     let mut cover_job: Option<JoinHandle<(String, Option<Cover>)>> = None;
+    let mut autoplay_job: Option<(u64, JoinHandle<Vec<QueueEntry>>)> = None;
+    let mut handled_autoplay = None;
     let mut progress: Option<Arc<ScanProgress>> = None;
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(60));
@@ -237,6 +240,31 @@ async fn event_loop(
     let mut dirty = true;
     let mut mouse = mouse::Mouse::default();
     let result = loop {
+        if let Some(request) = state.playback.autoplay_request
+            && handled_autoplay != Some(request)
+            && let Some(seed) = state
+                .playback
+                .current
+                .and_then(|index| state.playback.queue.get(index))
+        {
+            if !seed.is_streaming {
+                handled_autoplay = Some(request);
+                let entries = autoplay::local(&state.tracks, seed, &state.playback.queue);
+                if entries.is_empty() {
+                    state.message = "No hay más canciones locales para continuar.".into();
+                }
+                audio.send(Control::FillAutoplay { request, entries });
+                dirty = true;
+            } else if autoplay_job.is_none() {
+                handled_autoplay = Some(request);
+                let seed = seed.clone();
+                let queue = Arc::clone(&state.playback.queue);
+                autoplay_job = Some((
+                    request,
+                    spawn_blocking(move || autoplay::online(&seed, &queue)),
+                ));
+            }
+        }
         if recommendations_job.is_none()
             && state.refresh_recommendations
             && state.showing_recommendations()
@@ -391,6 +419,18 @@ async fn event_loop(
                     state.covers.insert(url, cover);
                     dirty = true;
                 }
+                continue;
+            }
+            completed = async { (&mut autoplay_job.as_mut().unwrap().1).await }, if autoplay_job.is_some() => {
+                let (request, _) = autoplay_job.take().unwrap();
+                if state.playback.autoplay_request == Some(request) {
+                    let entries = completed.unwrap_or_default();
+                    if entries.is_empty() {
+                        state.message = "No se encontraron más canciones para continuar.".into();
+                    }
+                    audio.send(Control::FillAutoplay { request, entries });
+                }
+                dirty = true;
                 continue;
             }
             change = audio.state.changed(), if audio_connected => {
@@ -776,15 +816,9 @@ async fn event_loop(
                             Some((download.id, crate::downloads::display_name(download).into()));
                     }
                 }
-                KeyCode::Enter => {
-                    if let Some(download) = selected.filter(|entry| entry.state == "complete") {
-                        let path = crate::downloads::destination(&download_root, download);
-                        audio.send(Control::Play(QueueEntry {
-                            is_streaming: false,
-                            title: crate::downloads::display_name(download).into(),
-                            path,
-                            duration_secs: 0,
-                        }));
+                KeyCode::Enter | KeyCode::Char('p') => {
+                    if let Some(command) = play_download(&state, &download_root) {
+                        audio.send(command);
                     }
                 }
                 _ => {}
@@ -1026,18 +1060,54 @@ fn start_download(root: PathBuf, id: i64) -> std::io::Result<ActiveDownload> {
     })
 }
 
+fn play_download(state: &State, root: &std::path::Path) -> Option<Control> {
+    let selected = state.downloads.get(state.download_selection)?;
+    if selected.state != "complete" {
+        return None;
+    }
+    let as_entry = |download: &Download| QueueEntry {
+        is_streaming: false,
+        title: crate::downloads::display_name(download).into(),
+        artists: download
+            .song
+            .as_ref()
+            .and_then(|song| song.artist.as_deref())
+            .map(|artist| artist.split(", ").map(str::to_owned).collect())
+            .unwrap_or_default(),
+        path: crate::downloads::destination(root, download),
+        duration_secs: 0,
+    };
+    let completed = state
+        .downloads
+        .iter()
+        .filter(|download| download.state == "complete");
+    Some(Control::PlayList {
+        selected: completed
+            .clone()
+            .position(|download| download.id == selected.id)?,
+        entries: completed.map(as_entry).collect(),
+    })
+}
+
 fn playback_control(state: &State, key: KeyCode) -> Option<Control> {
     match key {
         KeyCode::Char(' ') => Some(Control::Toggle),
         KeyCode::Char('n') => Some(Control::Next),
         KeyCode::Char('N') => Some(Control::Previous),
         KeyCode::Char('X') => Some(Control::Stop),
+        KeyCode::Char('m') => Some(Control::CycleMode),
+        KeyCode::Char('z') => Some(Control::ToggleShuffle),
         KeyCode::Char('+') => Some(Control::Volume(5)),
         KeyCode::Char('-') => Some(Control::Volume(-5)),
         _ if state.online_list().is_some() => match key {
             KeyCode::Char('a') => Some(Control::Add(state.online_list()?.selected_entry()?)),
             KeyCode::Enter | KeyCode::Char('p') => {
-                Some(Control::Play(state.online_list()?.selected_entry()?))
+                let results = state.online_list()?;
+                let tracks = results.tracks()?;
+                (!tracks.is_empty()).then(|| Control::PlayList {
+                    entries: tracks.iter().map(online_entry).collect(),
+                    selected: results.index(),
+                })
             }
             _ => None,
         },
@@ -1056,16 +1126,19 @@ fn playback_control(state: &State, key: KeyCode) -> Option<Control> {
                 .as_ref()
                 .map(|data| &data.summary)
                 .or_else(|| state.selected_track())?;
-            let entry = QueueEntry {
-                is_streaming: false,
-                title: track.title.clone(),
-                path: PathBuf::from(&track.path),
-                duration_secs: track.duration_secs,
-            };
             Some(if key == 'a' {
-                Control::Add(entry)
+                Control::Add(local_entry(track))
             } else {
-                Control::Play(entry)
+                let entries = state.visible.iter().map(|&index| &state.tracks[index]);
+                let selected = entries.clone().position(|item| item.id == track.id);
+                if let Some(selected) = selected {
+                    Control::PlayList {
+                        entries: entries.map(local_entry).collect(),
+                        selected,
+                    }
+                } else {
+                    Control::Play(local_entry(track))
+                }
             })
         }
         _ => None,
@@ -1135,7 +1208,8 @@ mod tests {
         move_in_view(&mut state, 1);
         assert!(matches!(
             playback_control(&state, KeyCode::Enter),
-            Some(Control::Play(entry)) if entry.is_streaming && entry.title == "Segunda"
+            Some(Control::PlayList { entries, selected: 1 })
+                if entries[1].is_streaming && entries[1].title == "Segunda"
         ));
         state.show_page(Page::Downloads);
         assert!(state.online_list().is_none());
@@ -1208,7 +1282,7 @@ mod tests {
         assert_eq!(entry.duration_secs, 321);
         assert!(matches!(
             playback_control(&state, KeyCode::Enter),
-            Some(Control::Play(entry)) if entry.is_streaming
+            Some(Control::PlayList { entries, selected: 0 }) if entries[0].is_streaming
         ));
         assert!(playback_control(&state, KeyCode::Delete).is_none());
         assert_eq!(state.filter, "filtro local");

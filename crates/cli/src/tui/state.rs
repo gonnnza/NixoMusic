@@ -119,27 +119,43 @@ impl Search {
     }
 
     pub fn selected_track(&self) -> Option<&InnertubeTrack> {
+        self.tracks()?.get(self.index())
+    }
+
+    pub fn tracks(&self) -> Option<&[InnertubeTrack]> {
         let Self::Complete {
-            result: Ok(tracks),
-            selected,
-            ..
+            result: Ok(tracks), ..
         } = self
         else {
             return None;
         };
-        tracks.get(*selected)
+        Some(tracks)
     }
 
     pub fn selected_entry(&self) -> Option<QueueEntry> {
-        let track = self.selected_track()?;
-        Some(QueueEntry {
-            title: track.title.clone(),
-            path: track.url.clone().into(),
-            duration_secs: track
-                .duration_secs
-                .map_or(0, |secs| u32::try_from(secs).unwrap_or(u32::MAX)),
-            is_streaming: true,
-        })
+        self.selected_track().map(online_entry)
+    }
+}
+
+pub(super) fn online_entry(track: &InnertubeTrack) -> QueueEntry {
+    QueueEntry {
+        title: track.title.clone(),
+        artists: track.artists.clone(),
+        path: track.url.clone().into(),
+        duration_secs: track
+            .duration_secs
+            .map_or(0, |secs| u32::try_from(secs).unwrap_or(u32::MAX)),
+        is_streaming: true,
+    }
+}
+
+pub(super) fn local_entry(track: &TrackSummary) -> QueueEntry {
+    QueueEntry {
+        title: track.title.clone(),
+        artists: track.artists.clone(),
+        path: track.path.clone().into(),
+        duration_secs: track.duration_secs,
+        is_streaming: false,
     }
 }
 

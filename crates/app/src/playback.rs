@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use nixomusic_core::{
     DomainError,
@@ -10,8 +10,18 @@ use nixomusic_core::{
 pub enum Control {
     Add(QueueEntry),
     Play(QueueEntry),
+    PlayList {
+        entries: Vec<QueueEntry>,
+        selected: usize,
+    },
     Select(usize),
     Remove(usize),
+    CycleMode,
+    ToggleShuffle,
+    FillAutoplay {
+        request: u64,
+        entries: Vec<QueueEntry>,
+    },
     Toggle,
     Pause,
     Resume,
@@ -20,6 +30,32 @@ pub enum Control {
     Volume(i8),
     ToggleMute,
     Stop,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlaybackMode {
+    Single,
+    #[default]
+    Playlist,
+    Autoplay,
+}
+
+impl PlaybackMode {
+    fn next(self) -> Self {
+        match self {
+            Self::Single => Self::Playlist,
+            Self::Playlist => Self::Autoplay,
+            Self::Autoplay => Self::Single,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Single => "Una canción",
+            Self::Playlist => "Lista",
+            Self::Autoplay => "Continua",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,6 +75,9 @@ pub struct Snapshot {
     pub status: Status,
     pub position: u64,
     pub volume: u8,
+    pub mode: PlaybackMode,
+    pub shuffle: bool,
+    pub autoplay_request: Option<u64>,
     pub error: Option<String>,
 }
 
@@ -50,7 +89,62 @@ impl Default for Snapshot {
             status: Status::Stopped,
             position: 0,
             volume: 75,
+            mode: PlaybackMode::default(),
+            shuffle: false,
+            autoplay_request: None,
             error: None,
+        }
+    }
+}
+
+/// Mantiene el orden visible de la cola y solo cambia el orden de reproducción.
+#[derive(Default)]
+struct Shuffle {
+    remaining: Vec<usize>,
+    back: Vec<usize>,
+    forward: Vec<usize>,
+}
+
+impl Shuffle {
+    fn reset(&mut self, len: usize, current: Option<usize>) {
+        self.remaining = (0..len).filter(|index| Some(*index) != current).collect();
+        self.back.clear();
+        self.forward.clear();
+    }
+
+    fn select(&mut self, current: Option<usize>, next: usize) {
+        if let Some(current) = current.filter(|index| *index != next) {
+            self.back.push(current);
+        }
+        self.remaining.retain(|index| *index != next);
+        self.forward.clear();
+    }
+
+    fn next(&mut self, current: Option<usize>) -> Option<usize> {
+        let next = self.forward.pop().or_else(|| {
+            (!self.remaining.is_empty()).then(|| {
+                self.remaining
+                    .swap_remove(rand::random_range(0..self.remaining.len()))
+            })
+        })?;
+        if let Some(current) = current {
+            self.back.push(current);
+        }
+        Some(next)
+    }
+
+    fn previous(&mut self, current: usize) -> Option<usize> {
+        let previous = self.back.pop()?;
+        self.forward.push(current);
+        Some(previous)
+    }
+
+    fn remove(&mut self, removed: usize) {
+        for indexes in [&mut self.remaining, &mut self.back, &mut self.forward] {
+            indexes.retain(|index| *index != removed);
+            for index in indexes.iter_mut().filter(|index| **index > removed) {
+                *index -= 1;
+            }
         }
     }
 }
@@ -60,6 +154,8 @@ pub struct PlaybackSession<O> {
     snapshot: Snapshot,
     output: Option<O>,
     remembered_volume: u8,
+    order: Shuffle,
+    autoplay_serial: u64,
     start: fn(&QueueEntry) -> Result<O, DomainError>,
 }
 
@@ -70,6 +166,8 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
             snapshot: Snapshot::default(),
             output: None,
             remembered_volume: Snapshot::default().volume,
+            order: Shuffle::default(),
+            autoplay_serial: 0,
             start,
         }
     }
@@ -81,20 +179,49 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
     pub fn control(&mut self, control: Control) {
         match control {
             Control::Add(entry) => {
-                self.queue.push(entry);
+                let index = self.add(entry);
                 self.refresh_queue();
+                if self.snapshot.autoplay_request.is_some() {
+                    self.select(index);
+                }
             }
             Control::Play(entry) => {
-                let index = self.queue.push(entry);
+                let index = self.add(entry);
                 self.refresh_queue();
-                self.play(index);
+                self.select(index);
             }
-            Control::Select(index) => self.play(index),
+            Control::PlayList { entries, selected } => {
+                if selected >= entries.len() {
+                    return;
+                }
+                if self.snapshot.mode == PlaybackMode::Single {
+                    let index = self.add(entries.into_iter().nth(selected).unwrap());
+                    self.refresh_queue();
+                    self.select(index);
+                } else {
+                    self.queue.replace(entries);
+                    self.order.reset(self.queue.entries().len(), Some(selected));
+                    self.refresh_queue();
+                    self.play(selected);
+                }
+            }
+            Control::Select(index) => self.select(index),
             Control::Remove(index) => {
                 if self.queue.remove(index) {
+                    self.order.remove(index);
                     self.refresh_queue();
                 }
             }
+            Control::CycleMode => {
+                self.snapshot.mode = self.snapshot.mode.next();
+                self.snapshot.autoplay_request = None;
+            }
+            Control::ToggleShuffle => {
+                self.snapshot.shuffle = !self.snapshot.shuffle;
+                self.order
+                    .reset(self.queue.entries().len(), self.queue.current());
+            }
+            Control::FillAutoplay { request, entries } => self.fill_autoplay(request, entries),
             Control::Toggle => {
                 self.set_paused(self.output.as_ref().is_some_and(|output| !output.paused()));
             }
@@ -103,7 +230,12 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
             Control::Next => self.advance(),
             Control::Previous => {
                 if let Some(index) = self.queue.current() {
-                    self.play(index.saturating_sub(1));
+                    let previous = if self.snapshot.shuffle {
+                        self.order.previous(index).unwrap_or(index)
+                    } else {
+                        index.saturating_sub(1)
+                    };
+                    self.play(previous);
                 }
             }
             Control::Volume(delta) => {
@@ -123,9 +255,10 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
             output.pause(paused);
             self.snapshot.status = active_status(output);
         } else if !paused
+            && self.snapshot.autoplay_request.is_none()
             && let Some(index) = self.queue.current().or_else(|| self.queue.next_index())
         {
-            self.play(index);
+            self.select(index);
         }
     }
 
@@ -149,7 +282,11 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
                         .into(),
                 );
             } else if output.finished() {
-                self.advance();
+                if self.snapshot.mode == PlaybackMode::Single {
+                    self.stop();
+                } else {
+                    self.advance();
+                }
             } else {
                 self.snapshot.position = output.position_secs();
                 self.snapshot.status = active_status(output);
@@ -163,10 +300,66 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
     }
 
     fn advance(&mut self) {
-        if let Some(index) = self.queue.next_index() {
+        let next = if self.snapshot.shuffle {
+            self.order.next(self.queue.current())
+        } else {
+            self.queue.next_index()
+        };
+        if let Some(index) = next {
             self.play(index);
+        } else if self.snapshot.mode == PlaybackMode::Autoplay && self.queue.current().is_some() {
+            if self.snapshot.autoplay_request.is_none() {
+                self.stop();
+                self.autoplay_serial = self.autoplay_serial.wrapping_add(1);
+                self.snapshot.autoplay_request = Some(self.autoplay_serial);
+            }
         } else {
             self.stop();
+        }
+    }
+
+    fn add(&mut self, entry: QueueEntry) -> usize {
+        let index = self.queue.push(entry);
+        if self.snapshot.shuffle {
+            self.order.remaining.push(index);
+        }
+        index
+    }
+
+    fn select(&mut self, index: usize) {
+        if self.queue.entry(index).is_none() {
+            return;
+        }
+        if self.snapshot.shuffle {
+            self.order.select(self.queue.current(), index);
+        }
+        self.play(index);
+    }
+
+    fn fill_autoplay(&mut self, request: u64, entries: Vec<QueueEntry>) {
+        if self.snapshot.autoplay_request != Some(request) {
+            return;
+        }
+        self.snapshot.autoplay_request = None;
+        let first = self.queue.entries().len();
+        let mut seen: HashSet<_> = self
+            .queue
+            .entries()
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        for entry in entries {
+            if seen.insert(entry.path.clone()) {
+                self.add(entry);
+            }
+        }
+        if self.queue.entries().len() > first {
+            self.refresh_queue();
+            if self.snapshot.shuffle {
+                self.advance();
+            } else {
+                self.play(first);
+            }
         }
     }
 
@@ -192,6 +385,7 @@ impl<O: PlaybackOutput> PlaybackSession<O> {
         self.snapshot.status = Status::Stopped;
         self.snapshot.error = None;
         self.snapshot.position = 0;
+        self.snapshot.autoplay_request = None;
     }
 
     fn fail(&mut self, error: String) {
@@ -253,6 +447,7 @@ mod tests {
         QueueEntry {
             path: title.into(),
             title: title.into(),
+            artists: vec![],
             duration_secs: 5,
             is_streaming: false,
         }
@@ -344,5 +539,82 @@ mod tests {
         assert_eq!(player.snapshot().volume, 0);
         player.control(Control::ToggleMute);
         assert_eq!(player.snapshot().volume, 55);
+    }
+
+    #[test]
+    fn single_mode_stops_at_eof_but_manual_next_still_works() {
+        let mut player = PlaybackSession::new(start);
+        player.control(Control::CycleMode);
+        player.control(Control::CycleMode);
+        assert_eq!(player.snapshot().mode, PlaybackMode::Single);
+        player.control(Control::Play(entry("uno")));
+        player.control(Control::Add(entry("dos")));
+        player.output.as_ref().unwrap().finished.set(true);
+        player.tick();
+        assert_eq!(player.snapshot().status, Status::Stopped);
+        assert_eq!(player.snapshot().current, Some(0));
+        player.control(Control::Next);
+        assert_eq!(player.snapshot().current, Some(1));
+    }
+
+    #[test]
+    fn autoplay_requests_more_at_the_end_and_ignores_duplicates_and_stale_replies() {
+        let mut player = PlaybackSession::new(start);
+        player.control(Control::CycleMode);
+        player.control(Control::Play(entry("uno")));
+        player.output.as_ref().unwrap().finished.set(true);
+        player.tick();
+        let request = player.snapshot().autoplay_request.unwrap();
+        player.control(Control::FillAutoplay {
+            request,
+            entries: vec![entry("uno"), entry("dos"), entry("dos")],
+        });
+        assert_eq!(player.snapshot().current, Some(1));
+        assert_eq!(player.snapshot().queue.len(), 2);
+        assert_eq!(player.snapshot().status, Status::Playing);
+
+        player.output.as_ref().unwrap().finished.set(true);
+        player.tick();
+        let request = player.snapshot().autoplay_request.unwrap();
+        player.control(Control::Stop);
+        player.control(Control::FillAutoplay {
+            request,
+            entries: vec![entry("tres")],
+        });
+        assert_eq!(player.snapshot().queue.len(), 2);
+        assert_eq!(player.snapshot().status, Status::Stopped);
+    }
+
+    #[test]
+    fn shuffle_plays_each_entry_once_even_after_removal_and_keeps_the_previous_track() {
+        let mut player = PlaybackSession::new(start);
+        player.control(Control::ToggleShuffle);
+        player.control(Control::PlayList {
+            entries: ["uno", "dos", "tres", "cuatro", "cinco"].map(entry).into(),
+            selected: 2,
+        });
+        player.control(Control::Remove(0));
+        let mut heard = vec!["tres".to_owned()];
+        player.control(Control::Next);
+        let next = player.snapshot().current.unwrap();
+        player.control(Control::Previous);
+        assert_eq!(
+            player.snapshot().queue[player.snapshot().current.unwrap()].title,
+            "tres"
+        );
+        player.control(Control::Next);
+        assert_eq!(player.snapshot().current, Some(next));
+        loop {
+            let snapshot = player.snapshot();
+            if snapshot.status == Status::Stopped {
+                break;
+            }
+            let title = &snapshot.queue[snapshot.current.unwrap()].title;
+            assert!(!heard.contains(title));
+            heard.push(title.clone());
+            player.control(Control::Next);
+        }
+        heard.sort_unstable();
+        assert_eq!(heard, ["cinco", "cuatro", "dos", "tres"]);
     }
 }
