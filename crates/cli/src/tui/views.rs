@@ -1,30 +1,61 @@
+use crossterm::event::KeyCode;
 use nixomusic_app::playback::{Snapshot, Status};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Gauge, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Block, BorderType, Gauge, List, ListItem, ListState, Paragraph, Wrap},
 };
 
-use super::state::{Browse, DownloadDraft, State, detail_fields};
+use super::{
+    mouse::{HitMap, ListId},
+    state::{Browse, DownloadDraft, Overlay, State, detail_fields},
+    theme::Palette,
+};
 
-pub(super) fn draw(frame: &mut Frame<'_>, state: &State, progress: Option<(usize, usize)>) {
-    let [header, body, status, help] = Layout::vertical([
-        Constraint::Length(if frame.area().height >= 8 { 2 } else { 1 }),
+pub(super) fn draw(
+    frame: &mut Frame<'_>,
+    state: &State,
+    progress: Option<(usize, usize)>,
+) -> HitMap {
+    let area = frame.area();
+    let palette = state.palette();
+    frame.render_widget(
+        Block::default().style(Style::default().fg(palette.text).bg(palette.background)),
+        area,
+    );
+    let [header, body, playback, actions, status, help] = Layout::vertical([
+        Constraint::Length(match (area.width, area.height) {
+            (0..=21, 14..) => 5,
+            (0..=34, 12..) => 4,
+            (0..=67, 9..) => 2,
+            _ => 1,
+        }),
         Constraint::Min(1),
+        Constraint::Length(u16::from(area.height >= 7)),
+        Constraint::Length(if area.height >= 17 { 2 } else { 1 }),
         Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(u16::from(area.height >= 8)),
     ])
-    .areas(frame.area());
-    draw_header(frame, header, state);
-    if state.settings_open {
+    .areas(area);
+    let mut hits = HitMap::new(body);
+    draw_header(frame, header, state, &mut hits);
+    frame.render_widget(
+        Paragraph::new(playback_line(&state.playback, palette))
+            .style(Style::default().bg(palette.surface)),
+        playback,
+    );
+    draw_actions(frame, actions, state, &mut hits);
+    if let Some(Overlay::Help(offset)) = state.overlay {
+        draw_help(frame, body, palette, offset);
+    } else if state.settings_open {
         let lines = state
             .settings
             .iter()
             .map(|(key, value)| {
                 Line::from(vec![
-                    Span::styled(format!("{key}: "), Style::default().fg(Color::Cyan)),
+                    Span::styled(format!("{key}: "), Style::default().fg(palette.accent)),
                     Span::raw(safe_text(value)),
                 ])
             })
@@ -32,13 +63,13 @@ pub(super) fn draw(frame: &mut Frame<'_>, state: &State, progress: Option<(usize
         frame.render_widget(
             Paragraph::new(lines)
                 .wrap(Wrap { trim: false })
-                .block(panel(" Ajustes efectivos ".into(), true)),
+                .block(panel(palette, " Ajustes ".into(), true)),
             body,
         );
     } else if state.downloads_open {
-        draw_downloads(frame, body, state);
+        draw_downloads(frame, body, state, &mut hits);
     } else if state.queue_open {
-        draw_queue(frame, body, state);
+        draw_queue(frame, body, state, &mut hits);
     } else if let Some(detail) = &state.details {
         let text = match detail_fields(detail) {
             Ok(fields) => fields
@@ -50,15 +81,17 @@ pub(super) fn draw(frame: &mut Frame<'_>, state: &State, progress: Option<(usize
         };
         frame.render_widget(
             Paragraph::new(text)
-                .block(Block::bordered().title(" NixoMusic · Detalles "))
+                .block(panel(palette, " Detalles ".into(), true))
                 .wrap(Wrap { trim: false })
                 .scroll((state.details_offset, 0)),
             body,
         );
     } else {
-        draw_browser(frame, body, state);
+        draw_browser(frame, body, state, &mut hits);
     }
-    if let Some(draft) = &state.download_draft {
+    if matches!(state.overlay, Some(Overlay::Help(_))) {
+        // La ayuda ocupa su propio panel.
+    } else if let Some(draft) = &state.download_draft {
         let prompt = match draft {
             DownloadDraft::Url(url) => format!("URL autorizada: {}", safe_text(url)),
             DownloadDraft::Name { name, .. } => {
@@ -68,7 +101,8 @@ pub(super) fn draw(frame: &mut Frame<'_>, state: &State, progress: Option<(usize
         frame.render_widget(Paragraph::new(prompt), status);
     } else if let Some(filter) = &state.draft {
         frame.render_widget(Paragraph::new(format!("/{}", safe_text(filter))), status);
-    } else if let Some((done, total)) = progress {
+    } else if let Some((done, total)) = progress
+    {
         let fraction = if total == 0 {
             0.0
         } else {
@@ -79,106 +113,235 @@ pub(super) fn draw(frame: &mut Frame<'_>, state: &State, progress: Option<(usize
         } else {
             format!("Escaneando: {done}/{total}")
         };
-        frame.render_widget(Gauge::default().ratio(fraction).label(label), status);
+        frame.render_widget(
+            Gauge::default()
+                .gauge_style(Style::default().fg(palette.accent).bg(palette.surface))
+                .ratio(fraction)
+                .label(label),
+            status,
+        );
     } else {
         frame.render_widget(Paragraph::new(safe_text(&state.message)), status);
     }
-    let hint = if state.download_draft.is_some() {
+    let hint = if matches!(state.overlay, Some(Overlay::Help(_))) {
+        "↑/↓ desplazar · Esc volver"
+    } else if state.download_draft.is_some() {
         "Enter aceptar · Esc cancelar"
     } else if state.settings_open {
-        "Solo lectura · editá config.toml para cambiar ajustes · Esc volver"
+        "Esc volver · Editá config.toml para cambiar ajustes"
     } else if state.draft.is_some() {
         "Enter aplicar · Esc cancelar"
     } else if state.details.is_some() {
-        "↑/↓ mover · a añadir · p reproducir · Esc volver · q salir"
+        "↑/↓ mover · a añadir · p reproducir · Esc volver"
     } else if state.downloads_open {
-        "a añadir · j/k mover · r iniciar/reanudar · x pausar · Enter reproducir"
+        "Enter reproducir · r reanudar · x pausar descarga"
     } else if state.queue_open {
-        "j/k mover · Enter reproducir · d quitar · Espacio pausa · n/N salto · +/- volumen"
+        "j/k mover · Enter reproducir · d quitar · Espacio pausa · F12 detener"
     } else {
-        "h/l panel · j/k mover · / filtrar · a añadir · p reproducir · r escanear · q salir"
+        "Rueda/↑↓ navegar · / filtrar · ? ayuda"
     };
     frame.render_widget(
-        Paragraph::new(hint).style(Style::default().fg(Color::Gray)),
+        Paragraph::new(hint)
+            .wrap(Wrap { trim: true })
+            .style(Style::default().fg(palette.muted).bg(palette.surface)),
         help,
     );
+    hits
 }
 
-fn draw_header(frame: &mut Frame<'_>, area: Rect, state: &State) {
-    let tabs = [
-        (Browse::Tracks, "1 Pistas"),
-        (Browse::Artists, "2 Artistas"),
-        (Browse::Albums, "3 Álbumes"),
-    ];
-    let mut spans = vec![Span::styled(
-        " NixoMusic  ",
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    )];
-    for (mode, label) in tabs {
-        let style = if mode == state.browse
-            && !state.queue_open
-            && !state.downloads_open
-            && !state.settings_open
-        {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(Color::Gray)
-        };
-        spans.push(Span::styled(format!(" {label} "), style));
-        spans.push(Span::raw(" "));
-    }
-    let queue_style = if state.queue_open {
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(Color::Gray)
-    };
-    spans.push(Span::styled(
-        format!(" 4 Cola ({}) ", state.playback.queue.len()),
-        queue_style,
-    ));
-    spans.push(Span::raw(" "));
-    spans.push(Span::styled(
-        " 5 Descargas ",
-        if state.downloads_open {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(Color::Gray)
-        },
-    ));
-    spans.push(Span::raw(" "));
-    spans.push(Span::styled(
-        " 6 Ajustes ",
-        if state.settings_open {
-            Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(Color::Gray)
-        },
-    ));
+pub(super) const HELP_ROWS: &[(&str, &str)] = &[
+    (
+        "1 · 2 · 4",
+        "Biblioteca · Descargas · Ajustes",
+    ),
+    ("F2 · F3 · F4", "Artistas · Álbumes · Cola"),
+    ("F7 / F9 / Espacio", "Pausar o reanudar"),
+    (
+        "F5 · F6 · F8",
+        "Anterior · Detener · Siguiente (también Fn si la terminal lo recibe)",
+    ),
+    (
+        "↑/↓ · PgUp/PgDn · Inicio/Fin",
+        "Mover · Saltar página · Ir al extremo",
+    ),
+    (
+        "←/→ · / · r",
+        "Cambiar panel · Filtrar biblioteca · Escanear",
+    ),
+    (
+        "Enter / p · a",
+        "Reproducir o abrir · Añadir a cola",
+    ),
+    ("+/- · Esc · q", "Volumen · Volver · Salir"),
+];
+
+fn draw_help(frame: &mut Frame<'_>, area: Rect, palette: Palette, offset: u16) {
+    let lines = HELP_ROWS
+        .iter()
+        .copied()
+        .skip(usize::from(offset))
+        .map(|(shortcut, action)| {
+            Line::from(vec![
+                Span::styled(format!("{shortcut}  "), Style::default().fg(palette.accent)),
+                Span::raw(action),
+            ])
+        })
+        .collect::<Vec<_>>();
     frame.render_widget(
-        Paragraph::new(vec![Line::from(spans), playback_line(&state.playback)]),
+        Paragraph::new(lines).wrap(Wrap { trim: true }).block(panel(
+            palette,
+            " Atajos ".into(),
+            true,
+        )),
         area,
     );
 }
 
-fn draw_downloads(frame: &mut Frame<'_>, area: Rect, state: &State) {
-    let block = panel(" Descargas offline ".into(), true);
+fn draw_header(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut HitMap) {
+    let active = if state.downloads_open {
+        '2'
+    } else if state.settings_open {
+        '4'
+    } else if !state.queue_open {
+        '1'
+    } else {
+        '\0'
+    };
+    draw_buttons(
+        frame,
+        area,
+        state.palette(),
+        hits,
+        [
+            ('1', "1. Biblioteca"),
+            ('2', "2. Descargas"),
+            ('4', "4. Ajustes"),
+        ]
+        .map(|(key, label)| (label, KeyCode::Char(key), active == key)),
+    );
+}
+
+fn draw_actions(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut HitMap) {
+    // Text labels avoid missing glyphs and inconsistent emoji widths across terminals.
+    let confirm = [("Aceptar", KeyCode::Enter), ("Cancelar", KeyCode::Esc)];
+    let back = [("Volver", KeyCode::Esc)];
+    let (contextual, modal): (&[(&str, KeyCode)], bool) = if state.overlay.is_some() {
+        (&back, true)
+    } else if state.download_draft.is_some() || state.draft.is_some() {
+        (&confirm, true)
+    } else if state.downloads_open {
+        (
+            &[
+                ("Reproducir", KeyCode::Enter),
+                ("Añadir URL", KeyCode::Char('a')),
+                ("Iniciar", KeyCode::Char('r')),
+                ("Pausar descarga", KeyCode::Char('x')),
+            ],
+            false,
+        )
+    } else if state.settings_open {
+        (&[("Biblioteca local", KeyCode::Char('b'))], false)
+    } else if state.queue_open {
+        (
+            &[
+                ("Reproducir", KeyCode::Enter),
+                ("Quitar de cola", KeyCode::Delete),
+            ],
+            false,
+        )
+    } else if state.details.is_some() {
+        (
+            &[("Reproducir", KeyCode::Char('p')), ("Volver", KeyCode::Esc)],
+            false,
+        )
+    } else {
+        (
+            &[
+                ("Reproducir", KeyCode::Char('p')),
+                ("Añadir", KeyCode::Char('a')),
+                ("Filtrar", KeyCode::Char('/')),
+                ("Artistas", KeyCode::F(2)),
+                ("Álbumes", KeyCode::F(3)),
+            ],
+            false,
+        )
+    };
+    let toggle = if matches!(state.playback.status, Status::Playing | Status::Buffering) {
+        "Pausar"
+    } else {
+        "Continuar"
+    };
+    let queue = format!("Cola ({})", state.playback.queue.len());
+    let shared = [
+        (toggle, KeyCode::F(7)),
+        (queue.as_str(), KeyCode::F(4)),
+        ("Anterior", KeyCode::F(5)),
+        ("Siguiente", KeyCode::F(8)),
+        ("Detener", KeyCode::F(6)),
+        ("Ayuda", KeyCode::Char('?')),
+    ];
+    draw_buttons(
+        frame,
+        area,
+        state.palette(),
+        hits,
+        contextual
+            .iter()
+            .chain(shared.iter().take(if modal { 0 } else { shared.len() }))
+            .map(|&(label, key)| (label, key, false)),
+    );
+}
+
+fn draw_buttons<'a>(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    palette: Palette,
+    hits: &mut HitMap,
+    buttons: impl IntoIterator<Item = (&'a str, KeyCode, bool)>,
+) {
+    let mut lines = vec![Vec::new(); usize::from(area.height)];
+    let mut row = 0;
+    let mut col = 0;
+    for (label, key, active) in buttons {
+        let style = if active {
+            palette.tab()
+        } else {
+            Style::default().fg(palette.text).bg(palette.surface)
+        };
+        let span = Span::styled(format!(" {label} "), style);
+        let width = span.width() as u16;
+        if width > area.width {
+            continue;
+        }
+        let gap = u16::from(col > 0);
+        if col + gap + width > area.width {
+            row += 1;
+            col = 0;
+        }
+        if row >= area.height {
+            break;
+        }
+        let line = &mut lines[usize::from(row)];
+        if col > 0 {
+            line.push(Span::raw(" "));
+            col += 1;
+        }
+        hits.button(Rect::new(area.x + col, area.y + row, width, 1), key);
+        line.push(span);
+        col += width;
+    }
+    frame.render_widget(
+        Paragraph::new(lines.into_iter().map(Line::from).collect::<Vec<_>>()),
+        area,
+    );
+}
+
+fn draw_downloads(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut HitMap) {
+    let palette = state.palette();
+    let block = panel(palette, " Descargas offline ".into(), true);
     if state.downloads.is_empty() {
         frame.render_widget(
-            Paragraph::new("Sin descargas. Usá `nixomusic download add URL --name cancion.flac`.")
+            Paragraph::new("Sin descargas. Con a podés añadir una URL directa.")
                 .wrap(Wrap { trim: true })
                 .block(block),
             area,
@@ -211,43 +374,69 @@ fn draw_downloads(frame: &mut Frame<'_>, area: Rect, state: &State) {
                 .error
                 .as_deref()
                 .map_or_else(String::new, |error| format!(" · {}", safe_text(error)));
-            ListItem::new(format!(
-                "#{} · {} · {status} · {bytes}{error}",
-                item.id,
-                safe_text(&item.name)
-            ))
+            let color = match item.state.as_str() {
+                "complete" => palette.success,
+                "failed" => palette.error,
+                "running" | "paused" => palette.warning,
+                _ => palette.muted,
+            };
+            ListItem::new(Line::from(vec![
+                Span::styled(format!("{status} · "), Style::default().fg(color)),
+                Span::raw(format!(
+                    "{} · {bytes}{error}",
+                    safe_text(crate::downloads::display_name(item))
+                )),
+            ]))
         })
         .collect::<Vec<_>>();
+    let inner = block.inner(area);
+    let mut list_state = ListState::default().with_selected(Some(current - start));
     frame.render_stateful_widget(
         List::new(rows)
             .block(block)
             .highlight_symbol("› ")
-            .highlight_style(Style::default().add_modifier(Modifier::REVERSED)),
+            .highlight_style(palette.selection()),
         area,
-        &mut ListState::default().with_selected(Some(current - start)),
+        &mut list_state,
+    );
+    hits.list(
+        inner,
+        ListId::Downloads,
+        start + list_state.offset(),
+        state.downloads.len(),
     );
 }
 
-fn playback_line(snapshot: &Snapshot) -> Line<'static> {
-    let status = match snapshot.status {
-        Status::Buffering => "Cargando audio…",
-        Status::Playing => "Reproduciendo",
-        Status::Paused => "En pausa",
-        Status::Stopped => "Detenido",
-        Status::Failed => "Error de audio",
+fn playback_line(
+    snapshot: &Snapshot,
+    palette: Palette,
+) -> Line<'static> {
+    let (status, color) = match snapshot.status {
+        Status::Buffering => ("Cargando audio…", palette.warning),
+        Status::Playing => ("Reproduciendo", palette.success),
+        Status::Paused => ("En pausa", palette.warning),
+        Status::Stopped => ("Detenido", palette.muted),
+        Status::Failed => ("Error de audio", palette.error),
     };
     let track = snapshot.current.and_then(|index| snapshot.queue.get(index));
     let track_summary = track.map_or_else(String::new, |entry| {
-        format!(
-            " · {} · {} / {}",
-            safe_text(&entry.title),
-            clock(snapshot.position),
+        let total = if entry.duration_secs == 0 {
+            "—".into()
+        } else {
             clock(u64::from(entry.duration_secs))
+        };
+        format!(
+            " · {} / {total} · {}",
+            clock(snapshot.position),
+            safe_text(&entry.title)
         )
     });
     Line::from(vec![
-        Span::styled(format!(" {status}"), Style::default().fg(Color::Cyan)),
-        Span::raw(format!("{track_summary} · Vol {}%", snapshot.volume)),
+        Span::styled(
+            format!(" {status}"),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(format!(" · Vol {}%{track_summary}", snapshot.volume)),
     ])
 }
 
@@ -255,8 +444,38 @@ fn clock(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-fn draw_queue(frame: &mut Frame<'_>, area: Rect, state: &State) {
-    let block = panel(" Cola de esta sesión ".into(), true);
+fn track_row(
+    palette: Palette,
+    title: &str,
+    artists: &[String],
+    duration: Option<u64>,
+) -> ListItem<'static> {
+    let time = duration
+        .filter(|&seconds| seconds != 0)
+        .map_or_else(|| "—".into(), clock);
+    let mut spans = vec![
+        Span::styled(format!("{time:>5}  "), Style::default().fg(palette.success)),
+        Span::styled(safe_text(title), Style::default().fg(palette.text)),
+    ];
+    if !artists.is_empty() {
+        spans.push(Span::styled(
+            format!(" · {}", safe_text(&artists.join(", "))),
+            Style::default().fg(palette.accent),
+        ));
+    }
+    ListItem::new(Line::from(spans))
+}
+
+fn track_selection(palette: Palette) -> Style {
+    // No reemplazar el primer plano: artista y duración conservan sus colores.
+    Style::default()
+        .bg(palette.surface)
+        .add_modifier(Modifier::BOLD)
+}
+
+fn draw_queue(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut HitMap) {
+    let palette = state.palette();
+    let block = panel(palette, " Cola de esta sesión ".into(), true);
     if state.playback.queue.is_empty() {
         frame.render_widget(
             Paragraph::new(
@@ -284,60 +503,89 @@ fn draw_queue(frame: &mut Frame<'_>, area: Rect, state: &State) {
             } else {
                 " "
             };
-            ListItem::new(format!(
-                "{active} {}. {} · {}",
-                index + 1,
-                safe_text(&entry.title),
-                clock(u64::from(entry.duration_secs))
-            ))
+            ListItem::new(Line::from(vec![
+                Span::raw(format!(
+                    "{active} {}. {} · ",
+                    index + 1,
+                    safe_text(&entry.title)
+                )),
+                Span::styled(
+                    clock(u64::from(entry.duration_secs)),
+                    Style::default().fg(palette.success),
+                ),
+            ]))
         })
         .collect::<Vec<_>>();
+    let inner = block.inner(area);
+    let mut list_state = ListState::default().with_selected(Some(selected - start));
     frame.render_stateful_widget(
         List::new(rows)
             .block(block)
             .highlight_symbol("› ")
-            .highlight_style(Style::default().add_modifier(Modifier::REVERSED)),
+            .highlight_style(track_selection(palette)),
         area,
-        &mut ListState::default().with_selected(Some(selected - start)),
+        &mut list_state,
+    );
+    hits.list(
+        inner,
+        ListId::Queue,
+        start + list_state.offset(),
+        state.playback.queue.len(),
     );
 }
 
-fn draw_browser(frame: &mut Frame<'_>, area: Rect, state: &State) {
-    if area.width >= 90 {
+fn draw_browser(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut HitMap) {
+    if state.browse == Browse::Tracks {
+        if area.width >= 90 {
+            let [tracks, preview] =
+                Layout::horizontal([Constraint::Percentage(68), Constraint::Percentage(32)])
+                    .areas(area);
+            draw_tracks(frame, tracks, state, hits);
+            draw_preview(frame, preview, state);
+        } else {
+            draw_tracks(frame, area, state, hits);
+        }
+    } else if area.width >= 90 {
         let [groups, tracks, preview] = Layout::horizontal([
             Constraint::Percentage(24),
             Constraint::Percentage(46),
             Constraint::Percentage(30),
         ])
         .areas(area);
-        draw_groups(frame, groups, state);
-        draw_tracks(frame, tracks, state);
+        draw_groups(frame, groups, state, hits);
+        draw_tracks(frame, tracks, state, hits);
         draw_preview(frame, preview, state);
     } else if area.width >= 60 {
         let [groups, tracks] =
             Layout::horizontal([Constraint::Percentage(32), Constraint::Percentage(68)])
                 .areas(area);
-        draw_groups(frame, groups, state);
-        draw_tracks(frame, tracks, state);
+        draw_groups(frame, groups, state, hits);
+        draw_tracks(frame, tracks, state, hits);
     } else if state.group_focused {
-        draw_groups(frame, area, state);
+        draw_groups(frame, area, state, hits);
     } else {
-        draw_tracks(frame, area, state);
+        draw_tracks(frame, area, state, hits);
     }
 }
 
-fn panel(title: String, focused: bool) -> Block<'static> {
-    Block::default()
-        .borders(Borders::ALL)
+fn panel(palette: Palette, title: String, focused: bool) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
         .title(title)
-        .border_style(Style::default().fg(if focused {
-            Color::Cyan
+        .title_style(Style::default().fg(if focused {
+            palette.accent
         } else {
-            Color::DarkGray
+            palette.muted
+        }))
+        .border_style(Style::default().fg(if focused {
+            palette.accent
+        } else {
+            palette.border
         }))
 }
 
-fn draw_groups(frame: &mut Frame<'_>, area: Rect, state: &State) {
+fn draw_groups(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut HitMap) {
+    let palette = state.palette();
     let capacity = usize::from(area.height.saturating_sub(2)).max(1);
     let offset = (state.group / capacity) * capacity;
     let items = std::iter::once("Todas las pistas")
@@ -346,26 +594,30 @@ fn draw_groups(frame: &mut Frame<'_>, area: Rect, state: &State) {
         .take(capacity)
         .map(|name| ListItem::new(safe_text(name)))
         .collect::<Vec<_>>();
+    let block = panel(
+        palette,
+        format!(" {} ", state.browse.label()),
+        state.group_focused,
+    );
+    let inner = block.inner(area);
     let list = List::new(items)
-        .block(panel(
-            format!(" {} ", state.browse.label()),
-            state.group_focused,
-        ))
+        .block(block)
         .highlight_symbol("› ")
-        .highlight_style(
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        );
-    frame.render_stateful_widget(
-        list,
-        area,
-        &mut ListState::default().with_selected(Some(state.group - offset)),
+        .highlight_style(palette.selection());
+    let mut list_state = ListState::default().with_selected(Some(state.group - offset));
+    frame.render_stateful_widget(list, area, &mut list_state);
+    hits.list(
+        inner,
+        ListId::Groups,
+        offset + list_state.offset(),
+        state.groups.len() + 1,
     );
 }
 
-fn draw_tracks(frame: &mut Frame<'_>, area: Rect, state: &State) {
+fn draw_tracks(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut HitMap) {
+    let palette = state.palette();
     let frame_block = panel(
+        palette,
         format!(
             " Pistas ({}/{}) ",
             state.selected.map_or(0, |n| n + 1),
@@ -395,32 +647,36 @@ fn draw_tracks(frame: &mut Frame<'_>, area: Rect, state: &State) {
             .take(capacity)
             .map(|&index| {
                 let track = &state.tracks[index];
-                ListItem::new(format!(
-                    "{} · {}",
-                    safe_text(&track.title),
-                    safe_text(&track.artists.join(", ")),
-                ))
+                track_row(
+                    palette,
+                    &track.title,
+                    &track.artists,
+                    Some(u64::from(track.duration_secs)),
+                )
             })
             .collect::<Vec<_>>();
+        let inner = frame_block.inner(area);
         let list = List::new(items)
             .block(frame_block)
             .highlight_symbol("› ")
-            .highlight_style(Style::default().fg(Color::Cyan).add_modifier(
-                if state.group_focused {
-                    Modifier::BOLD
-                } else {
-                    Modifier::REVERSED
-                },
-            ));
-        frame.render_stateful_widget(
-            list,
-            area,
-            &mut ListState::default().with_selected(Some(selected - start)),
+            .highlight_style(if state.group_focused {
+                Style::default()
+            } else {
+                track_selection(palette)
+            });
+        let mut list_state = ListState::default().with_selected(Some(selected - start));
+        frame.render_stateful_widget(list, area, &mut list_state);
+        hits.list(
+            inner,
+            ListId::Tracks,
+            start + list_state.offset(),
+            state.visible.len(),
         );
     }
 }
 
 fn draw_preview(frame: &mut Frame<'_>, area: Rect, state: &State) {
+    let palette = state.palette();
     let lines = state.selected_track().map_or_else(
         || vec![Line::from("Sin pista seleccionada")],
         |track| {
@@ -428,11 +684,17 @@ fn draw_preview(frame: &mut Frame<'_>, area: Rect, state: &State) {
                 Line::styled(
                     safe_text(&track.title),
                     Style::default()
-                        .fg(Color::Cyan)
+                        .fg(palette.accent)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Line::from(""),
-                Line::from(format!("Artista: {}", safe_text(&track.artists.join(", ")))),
+                Line::from(vec![
+                    Span::raw("Artista: "),
+                    Span::styled(
+                        safe_text(&track.artists.join(", ")),
+                        Style::default().fg(palette.accent),
+                    ),
+                ]),
                 Line::from(format!(
                     "Álbum: {}",
                     safe_text(track.album.as_deref().unwrap_or("—"))
@@ -443,18 +705,22 @@ fn draw_preview(frame: &mut Frame<'_>, area: Rect, state: &State) {
                         .year
                         .map_or_else(|| "—".into(), |year| year.to_string())
                 )),
-                Line::from(format!(
-                    "Duración: {}:{:02}",
-                    track.duration_secs / 60,
-                    track.duration_secs % 60
-                )),
+                Line::from(vec![
+                    Span::raw("Duración: "),
+                    Span::styled(
+                        clock(u64::from(track.duration_secs)),
+                        Style::default().fg(palette.success),
+                    ),
+                ]),
             ]
         },
     );
     frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: true })
-            .block(panel(" Vista previa ".into(), false)),
+        Paragraph::new(lines).wrap(Wrap { trim: true }).block(panel(
+            palette,
+            " Vista previa ".into(),
+            false,
+        )),
         area,
     );
 }
@@ -475,13 +741,30 @@ mod tests {
         for (width, preview) in [(100, true), (70, false), (42, false)] {
             let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
             terminal
-                .draw(|frame| draw(frame, &State::default(), None))
+                .draw(|frame| {
+                    draw(frame, &State::default(), None);
+                })
                 .unwrap();
             let buffer = terminal.backend().buffer();
             let drawn: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
-            assert!(drawn.contains("NixoMusic"));
-            assert!(drawn.contains("Pistas"));
+            let header_cells = usize::from(width) * if width <= 67 { 2 } else { 1 };
+            let tabs: String = buffer.content()[..header_cells]
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert_eq!(
+                tabs.split_whitespace().collect::<Vec<_>>(),
+                [
+                    "1.",
+                    "Biblioteca",
+                    "2.",
+                    "Descargas",
+                    "4.",
+                    "Ajustes",
+                ]
+            );
             assert_eq!(drawn.contains("Vista previa"), preview);
         }
     }
+
 }

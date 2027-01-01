@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use super::theme::{Palette, Theme};
 use nixomusic_app::playback::Snapshot;
 use nixomusic_catalog::{TrackDetail, TrackSummary, downloads::Download};
 use nixomusic_core::normalize_text;
@@ -10,6 +11,19 @@ pub(super) enum Browse {
     Tracks,
     Artists,
     Albums,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Page {
+    Library(Browse),
+    Queue,
+    Downloads,
+    Settings,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Overlay {
+    Help(u16),
 }
 
 pub(super) enum DownloadDraft {
@@ -46,6 +60,7 @@ impl Browse {
 
 #[derive(Default)]
 pub(super) struct State {
+    pub overlay: Option<Overlay>,
     pub tracks: Vec<TrackSummary>,
     pub visible: Vec<usize>,
     pub selected: Option<usize>,
@@ -70,6 +85,27 @@ pub(super) struct State {
 }
 
 impl State {
+    pub fn palette(&self) -> Palette {
+        Theme::default().palette()
+    }
+
+    pub fn show_page(&mut self, page: Page) {
+        self.overlay = None;
+        self.details = None;
+        self.draft = None;
+        self.download_draft = None;
+        match page {
+            Page::Library(mode) => {
+                self.set_browse(mode);
+            }
+            page => {
+                self.queue_open = matches!(page, Page::Queue);
+                self.downloads_open = matches!(page, Page::Downloads);
+                self.settings_open = matches!(page, Page::Settings);
+            }
+        }
+    }
+
     pub fn selected_track(&self) -> Option<&TrackSummary> {
         self.selected.map(|index| &self.tracks[self.visible[index]])
     }

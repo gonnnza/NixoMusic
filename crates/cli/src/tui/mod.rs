@@ -1,5 +1,7 @@
 mod audio;
+mod mouse;
 mod state;
+mod theme;
 mod views;
 
 use std::{
@@ -15,7 +17,10 @@ use std::{
 
 use crossterm::{
     cursor::Show,
-    event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers, MediaKeyCode},
+    event::{
+        Event, EventStream, KeyCode,
+        KeyEventKind, KeyModifiers, MediaKeyCode,
+    },
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
@@ -33,11 +38,13 @@ use nixomusic_catalog::{
     downloads::{Download, DownloadIndex},
 };
 use nixomusic_core::{DomainError, queue::QueueEntry};
-use nixomusic_io::{Config, LocalFileMetadataProvider};
+use nixomusic_io::{
+    Config, LocalFileMetadataProvider,
+};
 use ratatui::{Terminal, backend::CrosstermBackend};
 use tokio::task::{JoinHandle, spawn_blocking};
 
-use state::{Browse, DownloadDraft, State};
+use state::{Browse, DownloadDraft, Overlay, Page, State};
 
 pub(crate) fn should_launch(stdin: bool, stdout: bool, no_color: Option<&OsStr>) -> bool {
     stdin && stdout && no_color != Some(OsStr::new("1"))
@@ -111,6 +118,12 @@ enum ResultView {
 
 type Job = JoinHandle<Result<ResultView, DomainError>>;
 
+struct ActiveDownload {
+    id: i64,
+    cancelled: Arc<AtomicBool>,
+    receiver: tokio::sync::oneshot::Receiver<Result<Download, DomainError>>,
+}
+
 fn load(db: &CatalogDb) -> Result<Vec<TrackSummary>, DomainError> {
     list_tracks(db, &TrackFilter::default())
 }
@@ -119,23 +132,17 @@ pub(crate) async fn run(
     config_path: Option<PathBuf>,
     data_dir: Option<PathBuf>,
 ) -> Result<(), DomainError> {
-    let (config, db, download_root) = spawn_blocking(move || {
+    let (config, db, data_root) = spawn_blocking(move || {
         let config = Config::load(config_path.as_deref())?;
-        let db_path = config.database_path(data_dir.as_deref())?;
-        let download_root = config
-            .data_directory(data_dir.as_deref())?
-            .join("downloads");
-        Ok::<_, DomainError>((
-            Arc::new(config),
-            Arc::new(CatalogDb::open(&db_path)?),
-            download_root,
-        ))
+        let data_root = config.data_directory(data_dir.as_deref())?;
+        let db = CatalogDb::open(&data_root.join("catalog.db"))?;
+        Ok::<_, DomainError>((Arc::new(config), Arc::new(db), data_root))
     })
     .await
     .map_err(ui_error)??;
     let screen = Screen::enter().map_err(ui_error)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout())).map_err(ui_error)?;
-    let result = event_loop(&mut terminal, config, db, download_root).await;
+    let result = event_loop(&mut terminal, config, db, data_root).await;
     drop(terminal);
     drop(screen);
     result
@@ -145,8 +152,9 @@ async fn event_loop(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     config: Arc<Config>,
     db: Arc<CatalogDb>,
-    download_root: PathBuf,
+    data_root: PathBuf,
 ) -> Result<(), DomainError> {
+    let download_root = data_root.join("downloads");
     let mut state = State {
         message: "Cargando catálogo…".into(),
         settings: vec![
@@ -204,10 +212,7 @@ async fn event_loop(
     let mut tick = tokio::time::interval(Duration::from_millis(60));
     let mut audio = audio::AudioWorker::start().map_err(ui_error)?;
     let mut audio_connected = true;
-    let mut started_download: Option<(
-        i64,
-        tokio::sync::oneshot::Receiver<Result<Download, DomainError>>,
-    )> = None;
+    let mut started_download: Option<ActiveDownload> = None;
     let mut refresh_downloads = tokio::time::interval(Duration::from_millis(500));
     let mut dirty = true;
     let result = loop {
@@ -224,14 +229,22 @@ async fn event_loop(
                             stats.updated,
                             stats.errors.len()
                         ),
-                        None => format!("{} pistas", state.tracks.len()),
+                        None => String::new(),
                     };
                 }
-                Ok(ResultView::Details(Some(detail))) => {
+                Ok(ResultView::Details(Some(detail)))
+                    if !state.queue_open
+                        && !state.downloads_open
+                        && !state.settings_open
+                        && state
+                            .selected_track()
+                            .is_some_and(|track| track.id == detail.summary.id) =>
+                {
                     state.details = Some(*detail);
                     state.details_offset = 0;
                     state.message.clear();
                 }
+                Ok(ResultView::Details(Some(_))) => {}
                 Ok(ResultView::Details(None)) => {
                     state.message = "La pista ya no está en el catálogo.".into()
                 }
@@ -241,12 +254,13 @@ async fn event_loop(
                         .min(downloads.len().saturating_sub(1));
                     state.downloads = downloads;
                 }
+
                 Err(error) => state.message = error.to_string(),
             }
             dirty = true;
         }
-        if let Some((_, receiver)) = &mut started_download {
-            match receiver.try_recv() {
+        if let Some(active) = &mut started_download {
+            match active.receiver.try_recv() {
                 Ok(result) => {
                     state.message = match result {
                         Ok(download) => format!("Descarga {}: {}", download.id, download.state),
@@ -267,7 +281,9 @@ async fn event_loop(
             let counts = progress
                 .as_ref()
                 .map(|p| (p.done.load(Relaxed), p.total.load(Relaxed)));
-            if let Err(error) = terminal.draw(|frame| views::draw(frame, &state, counts)) {
+            if let Err(error) =
+                terminal.draw(|frame| { views::draw(frame, &state, counts); })
+            {
                 break Err(ui_error(error));
             }
             dirty = false;
@@ -320,6 +336,27 @@ async fn event_loop(
         if let Some(command) = function_playback(key.code) {
             if !audio.send(command) {
                 state.message = "El servicio de audio no está disponible.".into();
+            }
+            continue;
+        }
+        if let KeyCode::F(number) = key.code {
+            if let Some(page) = page_shortcut(number) {
+                open_page(&mut state, page, &mut job, &download_root);
+                continue;
+            }
+        }
+        if let Some(overlay) = &mut state.overlay {
+            match (overlay, key.code) {
+                (_, KeyCode::Esc | KeyCode::Backspace | KeyCode::Char('?' | 't')) => {
+                    state.overlay = None;
+                }
+                (Overlay::Help(offset), KeyCode::Up | KeyCode::Char('k')) => {
+                    *offset = offset.saturating_sub(1);
+                }
+                (Overlay::Help(offset), KeyCode::Down | KeyCode::Char('j')) => {
+                    *offset = (*offset + 1).min(views::HELP_ROWS.len().saturating_sub(1) as u16);
+                }
+                _ => {}
             }
             continue;
         }
@@ -389,42 +426,41 @@ async fn event_loop(
         if key.code == KeyCode::Char('q') {
             break Ok(());
         }
+        match key.code {
+            KeyCode::Char(ch @ ('1' | '2' | '4')) => {
+                open_page(&mut state, tab_page(ch).unwrap(), &mut job, &download_root);
+                continue;
+            }
+            KeyCode::Char('?') => {
+                state.overlay = Some(Overlay::Help(0));
+                continue;
+            }
+            _ => {}
+        }
         if let Some(command) = playback_control(&state, key.code) {
+            let added = match &command {
+                Control::Add(entry) => Some(format!("En cola: {}", entry.title)),
+                _ => None,
+            };
             if !audio.send(command) {
                 state.message = "El servicio de audio no está disponible.".into();
+            } else if let Some(message) = added {
+                state.message = message;
             }
             continue;
         }
-        if key.code == KeyCode::Char('4') {
-            state.details = None;
-            state.downloads_open = false;
-            state.settings_open = false;
-            state.queue_open = !state.queue_open;
-            continue;
-        }
-        if key.code == KeyCode::Char('5') {
-            state.details = None;
-            state.queue_open = false;
-            state.settings_open = false;
-            state.downloads_open = !state.downloads_open;
-            if state.downloads_open && job.is_none() {
-                job = Some(read_downloads(download_root.clone()));
-            }
-            continue;
-        }
-        if key.code == KeyCode::Char('6') {
-            state.details = None;
-            state.queue_open = false;
-            state.downloads_open = false;
-            state.settings_open = !state.settings_open;
+        if let Some(delta) = selection_delta(key.code, || {
+            terminal.size().map_or(10, |size| {
+                isize::try_from(size.height.saturating_sub(6).max(1)).unwrap_or(isize::MAX)
+            })
+        }) {
+            move_in_view(&mut state, delta);
             continue;
         }
         if state.settings_open {
             match key.code {
+                KeyCode::Char('b') => state.show_page(Page::Library(Browse::Tracks)),
                 KeyCode::Esc | KeyCode::Backspace => state.settings_open = false,
-                KeyCode::Char('1') => state.set_browse(Browse::Tracks),
-                KeyCode::Char('2') => state.set_browse(Browse::Artists),
-                KeyCode::Char('3') => state.set_browse(Browse::Albums),
                 _ => {}
             }
             continue;
@@ -433,23 +469,13 @@ async fn event_loop(
             let selected = state.downloads.get(state.download_selection);
             match key.code {
                 KeyCode::Esc | KeyCode::Backspace => state.downloads_open = false,
-                KeyCode::Char('1') => state.set_browse(Browse::Tracks),
-                KeyCode::Char('2') => state.set_browse(Browse::Artists),
-                KeyCode::Char('3') => state.set_browse(Browse::Albums),
-                KeyCode::Up | KeyCode::Char('k') => {
-                    state.download_selection = state.download_selection.saturating_sub(1)
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    state.download_selection =
-                        (state.download_selection + 1).min(state.downloads.len().saturating_sub(1))
-                }
                 KeyCode::Char('a') => {
                     state.download_draft = Some(DownloadDraft::Url(String::new()))
                 }
                 KeyCode::Char('r') if started_download.is_none() => {
                     if let Some(download) = selected.filter(|entry| entry.state != "complete") {
                         match start_download(download_root.clone(), download.id) {
-                            Ok(receiver) => started_download = Some((download.id, receiver)),
+                            Ok(active) => started_download = Some(active),
                             Err(error) => state.message = error.to_string(),
                         }
                     }
@@ -469,10 +495,10 @@ async fn event_loop(
                     if let Some(download) = selected.filter(|entry| entry.state == "complete") {
                         let path = crate::downloads::destination(&download_root, download);
                         audio.send(Control::Play(QueueEntry {
-                            title: download.name.clone(),
+                            is_streaming: false,
+                            title: crate::downloads::display_name(download).into(),
                             path,
                             duration_secs: 0,
-                            is_streaming: false,
                         }));
                     }
                 }
@@ -483,16 +509,6 @@ async fn event_loop(
         if state.queue_open {
             match key.code {
                 KeyCode::Esc | KeyCode::Backspace => state.queue_open = false,
-                KeyCode::Char('1') => state.set_browse(Browse::Tracks),
-                KeyCode::Char('2') => state.set_browse(Browse::Artists),
-                KeyCode::Char('3') => state.set_browse(Browse::Albums),
-                KeyCode::Up | KeyCode::Char('k') => {
-                    state.queue_selection = state.queue_selection.saturating_sub(1)
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    state.queue_selection = (state.queue_selection + 1)
-                        .min(state.playback.queue.len().saturating_sub(1));
-                }
                 _ => {}
             }
             continue;
@@ -500,22 +516,11 @@ async fn event_loop(
         if state.details.is_some() {
             match key.code {
                 KeyCode::Esc | KeyCode::Backspace => state.details = None,
-                KeyCode::Up | KeyCode::Char('k') => {
-                    state.details_offset = state.details_offset.saturating_sub(1)
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    state.details_offset = state.details_offset.saturating_add(1)
-                }
                 _ => {}
             }
             continue;
         }
         match key.code {
-            KeyCode::Up | KeyCode::Char('k') => state.move_selection(-1),
-            KeyCode::Down | KeyCode::Char('j') => state.move_selection(1),
-            KeyCode::Char('1') => state.set_browse(Browse::Tracks),
-            KeyCode::Char('2') => state.set_browse(Browse::Artists),
-            KeyCode::Char('3') => state.set_browse(Browse::Albums),
             KeyCode::Left | KeyCode::Char('h') if state.browse != Browse::Tracks => {
                 state.group_focused = true;
             }
@@ -564,16 +569,89 @@ async fn event_loop(
     if let Some(progress) = progress {
         progress.cancelled.store(true, Relaxed);
     }
-    if let Some((id, _)) = started_download {
+    if let Some(ActiveDownload {
+        id,
+        cancelled,
+        receiver,
+    }) = started_download
+    {
+        cancelled.store(true, Relaxed);
         // Persistir la intención de pausa incluso si la lectura HTTPS no respondió aún.
         let _ =
             spawn_blocking(move || DownloadIndex::open(&download_root)?.request_pause(id)).await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), receiver).await;
     }
     result
 }
 
 fn read_downloads(root: PathBuf) -> Job {
-    spawn_blocking(move || Ok(ResultView::Downloads(DownloadIndex::open(&root)?.list()?)))
+    spawn_blocking(move || {
+        Ok(ResultView::Downloads(DownloadIndex::open(&root)?.list()?))
+    })
+}
+
+fn tab_page(ch: char) -> Option<Page> {
+    Some(match ch {
+        '1' => Page::Library(Browse::Tracks),
+        '2' => Page::Downloads,
+        '4' => Page::Settings,
+        _ => return None,
+    })
+}
+
+fn page_shortcut(number: u8) -> Option<Page> {
+    Some(match number {
+        1 => Page::Library(Browse::Tracks),
+        2 => Page::Library(Browse::Artists),
+        3 => Page::Library(Browse::Albums),
+        4 => Page::Queue,
+        _ => return None,
+    })
+}
+
+fn open_page(
+    state: &mut State,
+    page: Page,
+    job: &mut Option<Job>,
+    download_root: &std::path::Path,
+) {
+    state.show_page(page);
+    if page == Page::Downloads && job.is_none() {
+        *job = Some(read_downloads(download_root.to_owned()));
+    }
+}
+
+fn selection_delta(key: KeyCode, page: impl FnOnce() -> isize) -> Option<isize> {
+    Some(match key {
+        KeyCode::Up | KeyCode::Char('k') => -1,
+        KeyCode::Down | KeyCode::Char('j') => 1,
+        KeyCode::PageUp => -page(),
+        KeyCode::PageDown => page(),
+        KeyCode::Home => isize::MIN,
+        KeyCode::End => isize::MAX,
+        _ => return None,
+    })
+}
+
+fn move_in_view(state: &mut State, delta: isize) {
+    let bounded = |index: usize, len: usize| {
+        index
+            .saturating_add_signed(delta)
+            .min(len.saturating_sub(1))
+    };
+    if state.settings_open {
+        // Vista de solo lectura, sin selección.
+    } else if state.downloads_open {
+        state.download_selection = bounded(state.download_selection, state.downloads.len());
+    } else if state.queue_open {
+        state.queue_selection = bounded(state.queue_selection, state.playback.queue.len());
+    } else if state.details.is_some() {
+        state.details_offset =
+            u16::try_from(usize::from(state.details_offset).saturating_add_signed(delta))
+                .unwrap_or(u16::MAX);
+    } else {
+        state.move_selection(delta);
+    }
 }
 
 fn function_playback(key: KeyCode) -> Option<Control> {
@@ -591,19 +669,23 @@ fn function_playback(key: KeyCode) -> Option<Control> {
     })
 }
 
-fn start_download(
-    root: PathBuf,
-    id: i64,
-) -> std::io::Result<tokio::sync::oneshot::Receiver<Result<Download, DomainError>>> {
+fn start_download(root: PathBuf, id: i64) -> std::io::Result<ActiveDownload> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&cancelled);
     std::thread::Builder::new()
         .name("nixomusic-download".into())
         .spawn(move || {
-            let result = DownloadIndex::open(&root)
-                .and_then(|index| crate::downloads::resume(&root, &index, id));
+            let result = DownloadIndex::open(&root).and_then(|index| {
+                crate::downloads::resume_until(&root, &index, id, || stop.load(Relaxed))
+            });
             let _ = sender.send(result);
         })?;
-    Ok(receiver)
+    Ok(ActiveDownload {
+        id,
+        cancelled,
+        receiver,
+    })
 }
 
 fn playback_control(state: &State, key: KeyCode) -> Option<Control> {
@@ -611,15 +693,14 @@ fn playback_control(state: &State, key: KeyCode) -> Option<Control> {
         KeyCode::Char(' ') => Some(Control::Toggle),
         KeyCode::Char('n') => Some(Control::Next),
         KeyCode::Char('N') => Some(Control::Previous),
-        KeyCode::Char('s') => Some(Control::Stop),
+        KeyCode::Char('X') => Some(Control::Stop),
         KeyCode::Char('+') => Some(Control::Volume(5)),
         KeyCode::Char('-') => Some(Control::Volume(-5)),
-        KeyCode::Delete | KeyCode::Char('d') if state.queue_open => {
-            Some(Control::Remove(state.queue_selection))
-        }
-        KeyCode::Enter | KeyCode::Char('p') if state.queue_open => {
-            Some(Control::Select(state.queue_selection))
-        }
+        _ if state.queue_open => match key {
+            KeyCode::Delete | KeyCode::Char('d') => Some(Control::Remove(state.queue_selection)),
+            KeyCode::Enter | KeyCode::Char('p') => Some(Control::Select(state.queue_selection)),
+            _ => None,
+        },
         KeyCode::Char(key @ ('a' | 'p'))
             if !state.downloads_open
                 && !state.settings_open
@@ -631,10 +712,10 @@ fn playback_control(state: &State, key: KeyCode) -> Option<Control> {
                 .map(|data| &data.summary)
                 .or_else(|| state.selected_track())?;
             let entry = QueueEntry {
+                is_streaming: false,
                 title: track.title.clone(),
                 path: PathBuf::from(&track.path),
                 duration_secs: track.duration_secs,
-                is_streaming: false,
             };
             Some(if key == 'a' {
                 Control::Add(entry)
@@ -661,4 +742,21 @@ mod tests {
         assert!(!should_launch(true, false, None));
         assert!(!should_launch(false, true, None));
     }
+
+    #[test]
+    fn playback_keys_work_as_function_keys_and_media_events() {
+        for key in [KeyCode::F(5), KeyCode::Media(MediaKeyCode::TrackPrevious)] {
+            assert!(matches!(function_playback(key), Some(Control::Previous)));
+        }
+        for key in [KeyCode::F(6), KeyCode::Media(MediaKeyCode::Stop)] {
+            assert!(matches!(function_playback(key), Some(Control::Stop)));
+        }
+        for key in [KeyCode::F(7), KeyCode::Media(MediaKeyCode::PlayPause)] {
+            assert!(matches!(function_playback(key), Some(Control::Toggle)));
+        }
+        for key in [KeyCode::F(8), KeyCode::Media(MediaKeyCode::TrackNext)] {
+            assert!(matches!(function_playback(key), Some(Control::Next)));
+        }
+    }
+
 }
