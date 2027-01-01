@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
+use super::i18n::Language;
 use super::theme::{Palette, Theme};
 use nixomusic_app::playback::Snapshot;
 use nixomusic_catalog::{TrackDetail, TrackSummary, downloads::Download};
@@ -407,9 +408,14 @@ pub(super) struct State {
     pub settings: Vec<(String, String)>,
     pub artist_profile: Option<ArtistProfileState>,
     pub album_view: Option<AlbumViewState>,
+    pub language: Language,
 }
 
 impl State {
+    pub fn tr(&self, es: &'static str, en: &'static str) -> &'static str {
+        super::i18n::tr(self.language, es, en)
+    }
+
     pub fn palette(&self) -> Palette {
         match self.overlay {
             Some(Overlay::Themes(index)) => Theme::ALL[index],

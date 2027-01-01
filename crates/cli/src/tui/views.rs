@@ -47,15 +47,20 @@ pub(super) fn draw(
     let mut hits = HitMap::new(body);
     draw_header(frame, header, state, &mut hits);
     frame.render_widget(
-        Paragraph::new(playback_line(&state.playback, state.system_volume, palette))
-            .style(Style::default().bg(palette.surface)),
+        Paragraph::new(playback_line(
+            &state.playback,
+            state.system_volume,
+            palette,
+            state.language,
+        ))
+        .style(Style::default().bg(palette.surface)),
         playback,
     );
     draw_actions(frame, actions, state, &mut hits);
     if let Some(Overlay::Themes(index)) = state.overlay {
         draw_themes(frame, body, state.theme, index, &mut hits);
     } else if let Some(Overlay::Help(offset)) = state.overlay {
-        draw_help(frame, body, palette, offset);
+        draw_help(frame, body, state, offset);
     } else if let Some(album) = &state.album_view {
         draw_album_view(frame, body, state, album, &mut hits);
     } else if let Some(profile) = &state.artist_profile {
@@ -75,12 +80,28 @@ pub(super) fn draw(
             .collect::<Vec<_>>();
         lines.insert(
             0,
-            Line::from(format!("Tema: {} · 5 para cambiar", state.theme.name())),
+            Line::from(format!(
+                "{}: {} · 3/t",
+                state.tr("Tema", "Theme"),
+                state.theme.name()
+            )),
+        );
+        lines.insert(
+            1,
+            Line::from(format!(
+                "{}: {} · l",
+                state.tr("Idioma", "Language"),
+                state.language.label()
+            )),
         );
         frame.render_widget(
             Paragraph::new(lines)
                 .wrap(Wrap { trim: false })
-                .block(panel(palette, " Ajustes ".into(), true)),
+                .block(panel(
+                    palette,
+                    format!(" {} ", state.tr("Ajustes", "Settings")),
+                    true,
+                )),
             body,
         );
     } else if state.downloads_open {
@@ -164,42 +185,64 @@ pub(super) fn draw(
         frame.render_widget(Paragraph::new(safe_text(&state.message)), status);
     }
     let hint = if matches!(state.overlay, Some(Overlay::Themes(_))) {
-        "↑/↓ vista previa · Enter guardar · 1–4 cambiar de vista sin guardar"
+        state.tr(
+            "↑/↓ vista previa · Enter guardar · 1–4 cambiar de vista sin guardar",
+            "↑/↓ preview · Enter save · 1–4 switch view without saving",
+        )
     } else if matches!(state.overlay, Some(Overlay::Help(_))) {
-        "↑/↓ desplazar · Esc volver"
+        state.tr("↑/↓ desplazar · Esc volver", "↑/↓ scroll · Esc back")
     } else if state.delete_confirmation.is_some() {
-        "Enter eliminar · Esc cancelar"
+        state.tr("Enter eliminar · Esc cancelar", "Enter delete · Esc cancel")
     } else if state.download_confirmation.is_some() {
-        "Solo si tenés permiso · Enter confirmar · Esc cancelar"
+        state.tr(
+            "Solo si tenés permiso · Enter confirmar · Esc cancelar",
+            "Only if you have permission · Enter confirm · Esc cancel",
+        )
     } else if state.download_draft.is_some() {
-        "Enter aceptar · Esc cancelar"
+        state.tr("Enter aceptar · Esc cancelar", "Enter accept · Esc cancel")
     } else if state.album_view.is_some() {
-        "↑/↓ mover · Enter reproducir · a añadir · d descargar canción · D descargar álbum · Esc volver"
+        state.tr("↑/↓ mover · Enter reproducir · a añadir · d descargar canción · D descargar álbum · Esc volver","↑/↓ move · Enter play · a queue · d download song · D download album · Esc back")
     } else if state.artist_profile.is_some() {
-        "↑/↓ mover · Tab canciones/álbumes · Enter abrir/reproducir · d descargar · D todas · A discografía · Esc volver"
+        state.tr("↑/↓ mover · Tab canciones/álbumes · Enter abrir/reproducir · d descargar · D todas · A discografía · Esc volver","↑/↓ move · Tab songs/albums · Enter open/play · d download · D all songs · A full discography · Esc back")
     } else if state.showing_recommendations() {
-        "Enter reproducir · a añadir · o perfil · d descargar · r actualizar"
+        state.tr(
+            "Enter reproducir · a añadir · o perfil · d descargar · r actualizar",
+            "Enter play · a queue · o artist profile · d download · r refresh",
+        )
     } else if let Some(search) = state.online_list() {
         match search {
-            Search::Editing(_) => "Enter buscar · Esc volver",
-            Search::Pending(_) => "Esc volver",
+            Search::Editing(_) => state.tr("Enter buscar · Esc volver", "Enter search · Esc back"),
+            Search::Pending(_) => state.tr("Esc volver", "Esc back"),
             Search::Complete {
                 result: Ok(tracks), ..
-            } if !tracks.is_empty() => {
-                "↑/↓ mover · Enter reproducir · o perfil del artista · d descargar · rueda portada"
-            }
-            Search::Complete { .. } => "s buscar de nuevo · Esc volver",
+            } if !tracks.is_empty() => state.tr(
+                "↑/↓ mover · Enter reproducir · o perfil del artista · d descargar · rueda portada",
+                "↑/↓ move · Enter play · o artist profile · d download · mouse wheel cover",
+            ),
+            Search::Complete { .. } => state.tr(
+                "s buscar de nuevo · Esc volver",
+                "s search again · Esc back",
+            ),
         }
     } else if state.settings_open {
-        "s buscar · Esc volver · Editá config.toml para cambiar ajustes"
+        state.tr(
+            "s buscar · Esc volver · l idioma · Editá config.toml para más ajustes",
+            "s search · Esc back · l language · Edit config.toml for more settings",
+        )
     } else if state.draft.is_some() {
-        "Enter aplicar · Esc cancelar"
+        state.tr("Enter aplicar · Esc cancelar", "Enter apply · Esc cancel")
     } else if state.details.is_some() {
-        "s buscar · ↑/↓ mover · a añadir · p reproducir · Esc volver"
+        state.tr(
+            "s buscar · ↑/↓ mover · a añadir · p reproducir · Esc volver",
+            "s search · ↑/↓ move · a queue · p play · Esc back",
+        )
     } else if state.downloads_open {
-        "Tab/v vista canciones/álbumes/artistas · Enter reproducir · Supr eliminar · r reanudar · x pausar"
+        state.tr("Tab/v vista canciones/álbumes/artistas · Enter reproducir · Supr eliminar · r reanudar · x pausar","Tab/v songs/albums/artists view · Enter play · Del remove · r resume · x pause")
     } else if state.queue_open {
-        "s buscar · j/k mover · Enter reproducir · d quitar · Espacio pausa · F12 detener"
+        state.tr(
+            "s buscar · j/k mover · Enter reproducir · d quitar · Espacio pausa · F12 detener",
+            "s search · j/k move · Enter play · d remove · Space pause · F12 stop",
+        )
     } else {
         "Rueda/↑↓ navegar · / filtrar · 5 temas · ? ayuda"
     };
@@ -452,7 +495,7 @@ fn draw_themes(frame: &mut Frame<'_>, area: Rect, saved: Theme, index: usize, hi
     hits.list(inner, ListId::Themes, list_state.offset(), Theme::ALL.len());
 }
 
-pub(super) const HELP_ROWS: &[(&str, &str)] = &[
+const HELP_ROWS_ES: &[(&str, &str)] = &[
     (
         "s · 1 · 2 · 3 · 4",
         "Buscar · Recomendadas · Descargas · Temas · Ajustes",
@@ -495,9 +538,50 @@ pub(super) const HELP_ROWS: &[(&str, &str)] = &[
     ),
     ("- / . · Esc · q", "Volumen de la app · Volver · Salir"),
 ];
+const HELP_ROWS_EN: &[(&str, &str)] = &[
+    (
+        "s · 1 · 2 · 3 · 4",
+        "Search · Recommended · Downloads · Themes · Settings",
+    ),
+    ("F2 · F3 · F4", "Artists · Albums · Queue"),
+    ("3 / t · b in Settings", "Themes · Local library"),
+    ("l in Settings", "Change language (Español/English)"),
+    ("F7 / F9 / Space", "Play/Pause"),
+    ("m · z", "Playback mode · Toggle shuffle"),
+    ("F5 · F6 · F8", "Previous · Stop · Next"),
+    (
+        "↑/↓ · PgUp/PgDn · Home/End",
+        "Move · Page jump · Go to edge",
+    ),
+    ("←/→ · / · r", "Switch panel · Filter library · Scan"),
+    (
+        "Enter / p · a · d · o",
+        "Play/open · Add to queue · Download · Artist profile",
+    ),
+    (
+        "Tab in profile/downloads",
+        "Switch songs/albums or downloads view",
+    ),
+    ("D / A in profile", "Download all songs / full discography"),
+    ("Del in Downloads", "Remove selected download"),
+    (
+        "Mouse on cover",
+        "Click: expand/shrink · Wheel/drag edge: resize",
+    ),
+    ("- / . · Esc · q", "App volume · Back · Quit"),
+];
+pub(super) fn help_rows(lang: super::i18n::Language) -> &'static [(&'static str, &'static str)] {
+    match lang {
+        super::i18n::Language::Es => HELP_ROWS_ES,
+        super::i18n::Language::En => HELP_ROWS_EN,
+    }
+}
+pub(super) const HELP_ROWS: &[(&str, &str)] = HELP_ROWS_ES;
 
-fn draw_help(frame: &mut Frame<'_>, area: Rect, palette: Palette, offset: u16) {
-    let lines = HELP_ROWS
+fn draw_help(frame: &mut Frame<'_>, area: Rect, state: &State, offset: u16) {
+    let palette = state.palette();
+    let rows = help_rows(state.language);
+    let lines = rows
         .iter()
         .copied()
         .skip(usize::from(offset))
@@ -511,7 +595,7 @@ fn draw_help(frame: &mut Frame<'_>, area: Rect, palette: Palette, offset: u16) {
     frame.render_widget(
         Paragraph::new(lines).wrap(Wrap { trim: true }).block(panel(
             palette,
-            " Atajos ".into(),
+            format!(" {} ", state.tr("Atajos", "Shortcuts")),
             true,
         )),
         area,
@@ -532,26 +616,43 @@ fn draw_header(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut HitM
     } else {
         '\0'
     };
-    draw_buttons(
-        frame,
-        area,
-        state.palette(),
-        hits,
-        [
-            ("S. Buscar", KeyCode::Char('s'), active == 's'),
-            ("1. Recomendadas", KeyCode::Char('1'), active == '1'),
-            ("2. Descargas", KeyCode::Char('2'), active == '2'),
-            ("3. Temas", KeyCode::Char('3'), active == '3'),
-            ("4. Ajustes", KeyCode::Char('4'), active == '4'),
-        ]
-        .into_iter(),
-    );
+    let items: [(&str, KeyCode, bool); 5] = [
+        (
+            state.tr("S. Buscar", "S. Search"),
+            KeyCode::Char('s'),
+            active == 's',
+        ),
+        (
+            state.tr("1. Recomendadas", "1. Recommended"),
+            KeyCode::Char('1'),
+            active == '1',
+        ),
+        (
+            state.tr("2. Descargas", "2. Downloads"),
+            KeyCode::Char('2'),
+            active == '2',
+        ),
+        (
+            state.tr("3. Temas", "3. Themes"),
+            KeyCode::Char('3'),
+            active == '3',
+        ),
+        (
+            state.tr("4. Ajustes", "4. Settings"),
+            KeyCode::Char('4'),
+            active == '4',
+        ),
+    ];
+    draw_buttons(frame, area, state.palette(), hits, items.into_iter());
 }
 
 fn draw_actions(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut HitMap) {
     // Text labels avoid missing glyphs and inconsistent emoji widths across terminals.
-    let confirm = [("Aceptar", KeyCode::Enter), ("Cancelar", KeyCode::Esc)];
-    let back = [("Volver", KeyCode::Esc)];
+    let confirm = [
+        (state.tr("Aceptar", "OK"), KeyCode::Enter),
+        (state.tr("Cancelar", "Cancel"), KeyCode::Esc),
+    ];
+    let back = [(state.tr("Volver", "Back"), KeyCode::Esc)];
     let (contextual, modal): (&[(&str, KeyCode)], bool) = if state.overlay.is_some() {
         if matches!(state.overlay, Some(Overlay::Themes(_))) {
             (
@@ -574,7 +675,10 @@ fn draw_actions(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut Hit
     } else if let Some(search) = state.online_list() {
         match search {
             Search::Editing(_) => (
-                &[("Buscar", KeyCode::Enter), ("Cancelar", KeyCode::Esc)],
+                &[
+                    (state.tr("Buscar", "Search"), KeyCode::Enter),
+                    (state.tr("Cancelar", "Cancel"), KeyCode::Esc),
+                ],
                 true,
             ),
             Search::Pending(_) => (&back, false),
@@ -582,78 +686,112 @@ fn draw_actions(frame: &mut Frame<'_>, area: Rect, state: &State, hits: &mut Hit
                 result: Ok(tracks), ..
             } if !tracks.is_empty() => (
                 &[
-                    ("Reproducir", KeyCode::Enter),
-                    ("Añadir", KeyCode::Char('a')),
-                    ("Perfil artista", KeyCode::Char('o')),
-                    ("Descargar", KeyCode::Char('d')),
+                    (state.tr("Reproducir", "Play"), KeyCode::Enter),
+                    (state.tr("Añadir", "Add"), KeyCode::Char('a')),
+                    (
+                        state.tr("Perfil artista", "Artist profile"),
+                        KeyCode::Char('o'),
+                    ),
+                    (state.tr("Descargar", "Download"), KeyCode::Char('d')),
                 ],
                 false,
             ),
-            Search::Complete { .. } if state.showing_recommendations() => {
-                (&[("Actualizar", KeyCode::Char('r'))], false)
-            }
-            Search::Complete { .. } => (&[("Otra búsqueda", KeyCode::Char('s'))], false),
+            Search::Complete { .. } if state.showing_recommendations() => (
+                &[(state.tr("Actualizar", "Refresh"), KeyCode::Char('r'))],
+                false,
+            ),
+            Search::Complete { .. } => (
+                &[(state.tr("Otra búsqueda", "New search"), KeyCode::Char('s'))],
+                false,
+            ),
         }
     } else if state.downloads_open {
         (
             &[
-                ("Eliminar", KeyCode::Delete),
-                ("Reproducir", KeyCode::Enter),
-                ("Añadir URL", KeyCode::Char('a')),
-                ("Iniciar", KeyCode::Char('r')),
-                ("Pausar descarga", KeyCode::Char('x')),
+                (state.tr("Eliminar", "Delete"), KeyCode::Delete),
+                (state.tr("Reproducir", "Play"), KeyCode::Enter),
+                (state.tr("Añadir URL", "Add URL"), KeyCode::Char('a')),
+                (state.tr("Iniciar", "Start"), KeyCode::Char('r')),
+                (
+                    state.tr("Pausar descarga", "Pause download"),
+                    KeyCode::Char('x'),
+                ),
             ],
             false,
         )
     } else if state.settings_open {
-        (&[("Biblioteca local", KeyCode::Char('b'))], false)
+        (
+            &[(
+                state.tr("Biblioteca local", "Local library"),
+                KeyCode::Char('b'),
+            )],
+            false,
+        )
     } else if state.queue_open {
         (
             &[
-                ("Reproducir", KeyCode::Enter),
-                ("Quitar de cola", KeyCode::Delete),
+                (state.tr("Reproducir", "Play"), KeyCode::Enter),
+                (
+                    state.tr("Quitar de cola", "Remove from queue"),
+                    KeyCode::Delete,
+                ),
             ],
             false,
         )
     } else if state.details.is_some() {
         (
-            &[("Reproducir", KeyCode::Char('p')), ("Volver", KeyCode::Esc)],
+            &[
+                (state.tr("Reproducir", "Play"), KeyCode::Char('p')),
+                (state.tr("Volver", "Back"), KeyCode::Esc),
+            ],
             false,
         )
     } else {
         (
             &[
-                ("Reproducir", KeyCode::Char('p')),
-                ("Añadir", KeyCode::Char('a')),
-                ("Filtrar", KeyCode::Char('/')),
-                ("Artistas", KeyCode::F(2)),
-                ("Álbumes", KeyCode::F(3)),
+                (state.tr("Reproducir", "Play"), KeyCode::Char('p')),
+                (state.tr("Añadir", "Add"), KeyCode::Char('a')),
+                (state.tr("Filtrar", "Filter"), KeyCode::Char('/')),
+                (state.tr("Artistas", "Artists"), KeyCode::F(2)),
+                (state.tr("Álbumes", "Albums"), KeyCode::F(3)),
             ],
             false,
         )
     };
     let toggle = if matches!(state.playback.status, Status::Playing | Status::Buffering) {
-        "Pausar"
+        state.tr("Pausar", "Pause")
     } else {
-        "Continuar"
+        state.tr("Continuar", "Play")
     };
-    let queue = format!("Cola ({})", state.playback.queue.len());
-    let mode = format!("Modo: {}", state.playback.mode.label());
+    let queue = format!(
+        "{} ({})",
+        state.tr("Cola", "Queue"),
+        state.playback.queue.len()
+    );
+    let mode = format!(
+        "{}: {}",
+        state.tr("Modo", "Mode"),
+        match state.playback.mode {
+            nixomusic_app::playback::PlaybackMode::Single => state.tr("Una", "Single"),
+            nixomusic_app::playback::PlaybackMode::Playlist => state.tr("Lista", "Playlist"),
+            nixomusic_app::playback::PlaybackMode::Autoplay => state.tr("Continua", "Autoplay"),
+        }
+    );
     let shuffle = if state.playback.shuffle {
-        "Azar: sí"
+        state.tr("Azar: sí", "Shuffle: on")
     } else {
-        "Azar: no"
+        state.tr("Azar: no", "Shuffle: off")
     };
     let shared = [
         (toggle, KeyCode::F(7)),
         (mode.as_str(), KeyCode::Char('m')),
         (shuffle, KeyCode::Char('z')),
         (queue.as_str(), KeyCode::F(4)),
-        ("Temas", KeyCode::Char('3')),
-        ("Anterior", KeyCode::F(5)),
-        ("Siguiente", KeyCode::F(8)),
-        ("Detener", KeyCode::F(6)),
-        ("Ayuda", KeyCode::Char('?')),
+        (state.tr("Temas", "Themes"), KeyCode::Char('3')),
+        (state.tr("Anterior", "Prev"), KeyCode::F(5)),
+        (state.tr("Siguiente", "Next"), KeyCode::F(8)),
+        (state.tr("Detener", "Stop"), KeyCode::F(6)),
+        (state.tr("Ayuda", "Help"), KeyCode::Char('?')),
     ];
     draw_buttons(
         frame,
@@ -1018,17 +1156,22 @@ fn playback_line(
     snapshot: &Snapshot,
     system_volume: Option<super::system_volume::Volume>,
     palette: Palette,
+    lang: super::i18n::Language,
 ) -> Line<'static> {
+    use super::i18n::tr;
     let (status, color) = if snapshot.autoplay_request.is_some() {
-        ("Buscando más música…", palette.warning)
+        (
+            tr(lang, "Buscando más música…", "Finding more music…"),
+            palette.warning,
+        )
     } else {
         match snapshot.status {
-            Status::Buffering => ("Cargando audio…", palette.warning),
-            Status::Playing => ("Reproduciendo", palette.success),
-            Status::Paused => ("En pausa", palette.warning),
-            Status::Retrying => ("Reintentando…", palette.warning),
-            Status::Stopped => ("Detenido", palette.muted),
-            Status::Failed => ("Error de audio", palette.error),
+            Status::Buffering => (tr(lang, "Cargando audio…", "Loading audio…"), palette.warning),
+            Status::Playing => (tr(lang, "Reproduciendo", "Playing"), palette.success),
+            Status::Paused => (tr(lang, "En pausa", "Paused"), palette.warning),
+            Status::Retrying => (tr(lang, "Reintentando…", "Retrying…"), palette.warning),
+            Status::Stopped => (tr(lang, "Detenido", "Stopped"), palette.muted),
+            Status::Failed => (tr(lang, "Error de audio", "Audio error"), palette.error),
         }
     };
     let track = snapshot.current.and_then(|index| snapshot.queue.get(index));
@@ -1047,8 +1190,16 @@ fn playback_line(
     let volume = u32::from(snapshot.volume);
     let muted = snapshot.volume == 0;
     let mute_label = if muted { " (silenciado)" } else { "" };
-    let mode = snapshot.mode.label();
-    let shuffle = if snapshot.shuffle { " · Azar" } else { "" };
+    let mode = match snapshot.mode {
+        nixomusic_app::playback::PlaybackMode::Single => tr(lang, "Una", "Single"),
+        nixomusic_app::playback::PlaybackMode::Playlist => tr(lang, "Lista", "Playlist"),
+        nixomusic_app::playback::PlaybackMode::Autoplay => tr(lang, "Continua", "Autoplay"),
+    };
+    let shuffle = if snapshot.shuffle {
+        tr(lang, " · Azar", " · Shuffle")
+    } else {
+        ""
+    };
     Line::from(vec![
         Span::styled(
             format!(" {status}"),
@@ -1394,7 +1545,7 @@ mod tests {
     fn playback_bar_shows_app_volume() {
         let mut state = State::default();
         state.playback.volume = 75;
-        let line = playback_line(&state.playback, None, state.palette());
+        let line = playback_line(&state.playback, None, state.palette(), state.language);
         let text = line
             .spans
             .iter()
@@ -1403,7 +1554,7 @@ mod tests {
         assert_eq!(text, " Detenido · Vol 75% · Lista");
 
         state.playback.volume = 0;
-        let muted = playback_line(&state.playback, None, state.palette());
+        let muted = playback_line(&state.playback, None, state.palette(), state.language);
         let muted_text = muted
             .spans
             .iter()

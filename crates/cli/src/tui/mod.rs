@@ -1,6 +1,7 @@
 mod audio;
 mod autoplay;
 mod graphics;
+mod i18n;
 mod mouse;
 mod recommendations;
 mod state;
@@ -155,18 +156,19 @@ pub(crate) async fn run(
     config_path: Option<PathBuf>,
     data_dir: Option<PathBuf>,
 ) -> Result<(), DomainError> {
-    let (config, db, data_root, theme) = spawn_blocking(move || {
+    let (config, db, data_root, theme, language) = spawn_blocking(move || {
         let config = Config::load(config_path.as_deref())?;
         let data_root = config.data_directory(data_dir.as_deref())?;
         let db = CatalogDb::open(&data_root.join("catalog.db"))?;
         let theme = Theme::load(&data_root);
-        Ok::<_, DomainError>((Arc::new(config), Arc::new(db), data_root, theme))
+        let language = i18n::Language::load(&data_root);
+        Ok::<_, DomainError>((Arc::new(config), Arc::new(db), data_root, theme, language))
     })
     .await
     .map_err(ui_error)??;
     let screen = Screen::enter().map_err(ui_error)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout())).map_err(ui_error)?;
-    let result = event_loop(&mut terminal, config, db, data_root, theme).await;
+    let result = event_loop(&mut terminal, config, db, data_root, theme, language).await;
     drop(terminal);
     drop(screen);
     result
@@ -178,13 +180,15 @@ async fn event_loop(
     db: Arc<CatalogDb>,
     data_root: PathBuf,
     theme: Theme,
+    language: i18n::Language,
 ) -> Result<(), DomainError> {
     let download_root = data_root.join("downloads");
     let mut graphics = graphics::Graphics::detect();
     let mut state = State {
         theme,
+        language,
         native_covers: graphics.is_some(),
-        message: "Cargando catálogo…".into(),
+        message: i18n::tr(language, "Cargando catálogo…", "Loading catalog…").into(),
         settings: vec![
             ("Catálogo".into(), db.path().display().to_string()),
             ("Descargas".into(), download_root.display().to_string()),
@@ -657,7 +661,7 @@ async fn event_loop(
                 mouse::Response::Scroll(delta) => {
                     if let Some(Overlay::Help(offset)) = &mut state.overlay {
                         *offset = (usize::from(*offset).saturating_add_signed(delta))
-                            .min(views::HELP_ROWS.len().saturating_sub(1))
+                            .min(views::help_rows(state.language).len().saturating_sub(1))
                             as u16;
                     } else if state.overlay.is_none() {
                         move_in_view(&mut state, delta);
@@ -737,7 +741,8 @@ async fn event_loop(
                     *offset = offset.saturating_sub(1);
                 }
                 (Overlay::Help(offset), KeyCode::Down | KeyCode::Char('j')) => {
-                    *offset = (*offset + 1).min(views::HELP_ROWS.len().saturating_sub(1) as u16);
+                    *offset = (*offset + 1)
+                        .min(views::help_rows(state.language).len().saturating_sub(1) as u16);
                 }
                 _ => {}
             }
@@ -981,6 +986,18 @@ async fn event_loop(
         if state.settings_open {
             match key.code {
                 KeyCode::Char('b') => state.show_page(Page::Library(Browse::Tracks)),
+                KeyCode::Char('l') => {
+                    state.language = state.language.next();
+                    let lang = state.language;
+                    let root = data_root.clone();
+                    state.message = match spawn_blocking(move || lang.save(&root)).await {
+                        Ok(Ok(())) => {
+                            format!("{}: {}", i18n::tr(lang, "Idioma", "Language"), lang.label())
+                        }
+                        Ok(Err(e)) => e.to_string(),
+                        Err(e) => e.to_string(),
+                    };
+                }
                 KeyCode::Esc | KeyCode::Backspace => state.settings_open = false,
                 _ => {}
             }
