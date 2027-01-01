@@ -1220,11 +1220,10 @@ fn open_page(
 }
 
 fn toggle_themes(state: &mut State) {
-    state.overlay = if matches!(state.overlay, Some(Overlay::Themes(_))) {
-        None
-    } else {
-        Some(Overlay::Themes(state.theme.index()))
-    };
+    state.overlay = Some(Overlay::Themes(match state.overlay {
+        Some(Overlay::Themes(index)) => index,
+        _ => state.theme.index(),
+    }));
 }
 
 fn selection_delta(key: KeyCode, page: impl FnOnce() -> isize) -> Option<isize> {
