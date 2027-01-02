@@ -14,3 +14,6 @@
 
 # Spec Kit local state (also covered by .specify/.gitignore)
 .specify/workflows/runs/
+
+# Mobile companion app (Android): kept local, not part of this repository
+/mobile/
